@@ -25,7 +25,7 @@
   "main": "./src/index.js",
   "types": "./index.d.ts",
   "bin": {
-    "ssm-runtime-config": "./src/cli.js"
+    "ssm-runtime-config": "src/cli.js"
   },
   "exports": {
     ".": {
