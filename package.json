@@ -1,0 +1,71 @@
+{
+  "name": "@rahulbuilds/ssm-runtime-config",
+  "version": "1.0.0",
+  "description": "Load AWS SSM Parameter Store values once at startup, typed by data type and masked from logs.",
+  "keywords": [
+    "aws",
+    "ssm",
+    "parameter-store",
+    "config",
+    "secrets",
+    "securestring",
+    "runtime-config"
+  ],
+  "homepage": "https://github.com/rahulgharat-me/ssm-runtime-config#readme",
+  "bugs": {
+    "url": "https://github.com/rahulgharat-me/ssm-runtime-config/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rahulgharat-me/ssm-runtime-config.git"
+  },
+  "license": "MIT",
+  "author": "",
+  "type": "commonjs",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "bin": {
+    "ssm-runtime-config": "./src/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "index.d.ts"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc -p .",
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm test",
+    "prepublishOnly": "npm run check"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-ssm": "^3.0.0"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-ssm": "^3.1197.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^20.19.43",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
