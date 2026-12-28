@@ -286,3 +286,33 @@ describe("refreshStatus", () => {
     assert.equal(store.refreshStatus().consecutiveFailures, 0);
   });
 });
+
+describe("refreshInterval too large for a Node timer", () => {
+  it("is rejected before calling AWS, instead of refreshing every millisecond", async () => {
+    const { store, load, client } = setup();
+    await assert.rejects(load({ refreshInterval: 30 * 24 * 60 * 60 * 1000 }), /refreshInterval .*at most 2147483647/);
+    await assert.rejects(load({ refreshInterval: 2_147_483_648 }), TypeError);
+    assert.equal(client.calls.length, 0);
+    await load({ refreshInterval: 2_147_483_647 });
+    store.stop();
+  });
+});
+
+describe("a logger that fails", () => {
+  const fails = () => {
+    throw new Error("disk full");
+  };
+  const rejects = async () => fails();
+
+  for (const [kind, log] of Object.entries({ throws: fails, rejects })) {
+    it(`doesn't fail a load or refresh when it ${kind}`, async () => {
+      const { store, load, parameters } = setup({ logger: { debug: log, info: log, warn: log, error: log } });
+      await load({ overrides: { port: 2 }, onChange: fails });
+      parameters["/dev/shared/host"] = { Value: "db2" };
+      await store.refresh();
+      await new Promise(setImmediate); // An unhandled rejection would fail this test
+      assert.equal(store.get("host").reveal(), "db2");
+      assert.equal(store.refreshStatus().consecutiveFailures, 0);
+    });
+  }
+});

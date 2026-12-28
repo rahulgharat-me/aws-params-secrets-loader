@@ -96,7 +96,7 @@ export interface LoadOptions {
   env: string;
   parameters: ParameterMapping;
   /**
-   * Milliseconds between background refreshes, at least 1000. Off when omitted.
+   * Milliseconds between background refreshes, 1000 to 2147483647 (about 24.8 days). Off when omitted.
    * Only the first successful load starts the timer. A failed refresh keeps the previous values.
    */
   refreshInterval?: number;

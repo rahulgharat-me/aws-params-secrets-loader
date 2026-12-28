@@ -7,7 +7,7 @@
  */
 
 const { isDeepStrictEqual } = require("node:util");
-const { LOG_PREFIX, MIN_REFRESH_INTERVAL, NAMED_REFRESH_GAP } = require("./constants");
+const { LOG_PREFIX, MIN_REFRESH_INTERVAL, MAX_REFRESH_INTERVAL, NAMED_REFRESH_GAP } = require("./constants");
 const { LoadConflictError, NotLoadedError, UnknownParameterError } = require("./errors");
 const { createLogger } = require("./logger");
 const { loadSnapshot } = require("./snapshot");
@@ -29,7 +29,7 @@ const NO_VALUE = new Secret(undefined);
  * @typedef {object} LoadOptions
  * @property {string} env First segment of every SSM path, e.g. "prod".
  * @property {import("./mapping").ParameterMapping} parameters
- * @property {number} [refreshInterval] Milliseconds between background refreshes (at least 1000).
+ * @property {number} [refreshInterval] Milliseconds between background refreshes (1000 to 2147483647).
  *   Off when omitted. Taken from the first successful `load`.
  * @property {Record<string, unknown>} [overrides] Short name -> local value replacing SSM's. Converted by
  *   the parameter's SSM data type. Takes precedence over env variable overrides.
@@ -60,8 +60,11 @@ const NO_STATUS = Object.freeze({ lastSuccessAt: null, lastFailureAt: null, cons
 /** @returns {TypeError | null} */
 function checkRefreshInterval(refreshInterval) {
   if (refreshInterval === undefined) return null;
-  if (Number.isInteger(refreshInterval) && refreshInterval >= MIN_REFRESH_INTERVAL) return null;
-  return new TypeError(`refreshInterval must be an integer of at least ${MIN_REFRESH_INTERVAL} (milliseconds).`);
+  const inRange = refreshInterval >= MIN_REFRESH_INTERVAL && refreshInterval <= MAX_REFRESH_INTERVAL;
+  if (Number.isInteger(refreshInterval) && inRange) return null;
+  return new TypeError(
+    `refreshInterval must be an integer of at least ${MIN_REFRESH_INTERVAL} and at most ${MAX_REFRESH_INTERVAL} (milliseconds, about 24.8 days).`
+  );
 }
 
 /**

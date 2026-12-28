@@ -58,6 +58,9 @@ const REQUEST_DEADLINE = 30000;
  */
 const MIN_REFRESH_INTERVAL = 1000;
 
+/** Longest delay a Node timer accepts, in milliseconds (about 24.8 days). It runs a longer one every 1 ms. */
+const MAX_REFRESH_INTERVAL = 2147483647;
+
 /**
  * How long after a successful refresh by name the same name is not fetched again, in milliseconds.
  * An app that refreshes on every 401 would otherwise spend the account-wide SSM quota when a key is really wrong.
@@ -100,6 +103,7 @@ module.exports = {
   DEFAULT_REQUEST_HANDLER,
   REQUEST_DEADLINE,
   MIN_REFRESH_INTERVAL,
+  MAX_REFRESH_INTERVAL,
   NAMED_REFRESH_GAP,
   DEFAULT_ENV_OVERRIDE_PREFIX,
   SSM_DATA_TYPES,

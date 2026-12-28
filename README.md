@@ -455,7 +455,7 @@ It follows the same rules as a full refresh, plus:
 
 ### In the background (optional)
 
-Background refresh is **off by default**. Turn it on with `refreshInterval`, in milliseconds (at least `1000`):
+Background refresh is **off by default**. Turn it on with `refreshInterval`, in milliseconds (from `1000` to `2147483647`, about 24.8 days, the longest a Node timer allows):
 
 ```js
 await loadParameters({ env: "prod", parameters, refreshInterval: 5 * 60 * 1000 }); // every 5 minutes
@@ -742,7 +742,7 @@ Without one, `load()` fails with `Region is missing`. Parameters live in one reg
 | `client` | `SSMClient` | created on first load | Your own SSM client. Cannot be combined with `clientConfig`. |
 | `secretsClient` | `SecretsManagerClient` | created when the mapping has secrets | Your own Secrets Manager client. If you pass `client` and use secrets, pass this too: settings are not copied from `client`. |
 | `clientConfig` | `SSMClientConfig` | `{}` | Options for the clients the package creates (SSM and Secrets Manager): `region`, `credentials`, `endpoint`, `maxAttempts`, etc. The package sets `maxAttempts: 3`, `retryMode: "adaptive"` and [timeouts](#timeouts) unless you override them. |
-| `logger` | object, `false` or `null` | `console` | Where progress is logged. Any object with `debug`, `info`, `warn` and/or `error` methods (missing ones are ignored). `false` or `null` turns logging off. |
+| `logger` | object, `false` or `null` | `console` | Where progress is logged. Any object with `debug`, `info`, `warn` and/or `error` methods (missing ones are ignored). If a method throws or rejects, the error is ignored, so a broken logger never stops your app. `false` or `null` turns logging off. |
 | `maxConcurrency` | positive integer | `10` | How many requests run at once, for each service (10 parameters or 20 secrets per request). |
 
 Creating a store never calls AWS; the client is created on the first `load`.
@@ -770,7 +770,7 @@ One store shared by the whole process, for the common "load at startup, read any
 |---|---|---|---|
 | `env` | `string` | required | First segment of every SSM path, e.g. `"prod"`. |
 | `parameters` | mapping | required | See [The parameters mapping](#the-parameters-mapping). |
-| `refreshInterval` | integer (ms, at least 1000) | off | [Background refresh](#in-the-background-optional). |
+| `refreshInterval` | integer (ms, 1000 to 2147483647) | off | [Background refresh](#in-the-background-optional). |
 | `onChange` | `(changed: string[]) => void` or async | none | Called after a refresh with the names that [changed](#reacting-to-a-change-with-onchange). |
 | `client`, `clientConfig`, `secretsClient` | see [Options](#options) | none | AWS settings. Set them here or in `createParameterStore()`, not both. |
 | `overrides` | `{ shortName: value }` | none | [Local overrides](#local-overrides) in code. |

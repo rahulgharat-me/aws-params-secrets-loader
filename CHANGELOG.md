@@ -2,6 +2,11 @@
 
 All notable changes to this package are documented here. This project follows [Semantic Versioning](https://semver.org).
 
+## 1.0.1
+
+- A `refreshInterval` longer than a Node timer allows (about 24.8 days) is rejected. Before, it refreshed every millisecond.
+- A logger that throws or rejects no longer makes a successful load or refresh fail.
+
 ## 1.0.0
 
 First release under this name. The package was `@rahulbuilds/ssm-runtime-config` before, and was renamed because it also reads Secrets Manager.
