@@ -1,6 +1,6 @@
 # Secrets from AWS Secrets Manager
 
-**Status:** approved 2026-12-28. Target version: 1.2.0. Replaces the Secrets Manager idea in `ROADMAP.md`.
+**Status:** approved 2026-12-28. Target version: 1.0.0. Replaces the Secrets Manager idea in `ROADMAP.md`.
 
 ## Why
 

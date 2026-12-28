@@ -1,6 +1,6 @@
 # Refresh parameters by name
 
-**Status:** approved 2026-12-28. Target version: 1.1.0.
+**Status:** approved 2026-12-28. Target version: 1.0.0.
 
 ## Why
 
