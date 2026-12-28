@@ -289,6 +289,203 @@ describe("store.refresh", () => {
   });
 });
 
+describe("store.refresh by name", () => {
+  const HOST = "/dev/shared/db-host";
+  const KEY = "/dev/addons/key";
+
+  /** A loaded store whose SSM values, failures and response times the test controls. */
+  async function setup(t, options) {
+    const clock = { now: 1_000_000 };
+    t.mock.method(performance, "now", () => clock.now);
+    const values = { ...data };
+    const state = { values, clock, fail: false, gate: null };
+    const client = createFakeClient(values, {
+      onSend: async () => {
+        if (state.fail) throw new Error("network");
+      },
+    });
+    // The value is read when the request is sent, and returned once the gate opens
+    const { send } = client;
+    client.send = async (command) => {
+      const { gate } = state;
+      const response = await send(command);
+      await gate;
+      return response;
+    };
+    const store = newStore(client, options);
+    await load(store);
+    client.calls.length = 0;
+    return { store, client, state };
+  }
+
+  function gate() {
+    let open;
+    const promise = new Promise((resolve) => (open = resolve));
+    return { promise, open };
+  }
+
+  it("downloads and replaces only the named parameter", async (t) => {
+    const { store, client, state } = await setup(t);
+    state.values[HOST] = { Value: "db2.internal" };
+    state.values[KEY] = { Value: "rotated" };
+    await store.refresh("addons-key");
+    assert.deepEqual(client.calls, [[KEY]]);
+    assert.equal(store.get("addons-key").reveal(), "rotated");
+    assert.equal(store.get("db-host").reveal(), "db.internal");
+  });
+
+  it("replaces several named parameters together, fetching duplicates once", async (t) => {
+    const { store, client, state } = await setup(t);
+    state.values[HOST] = { Value: "db2.internal" };
+    state.values[KEY] = { Value: "rotated" };
+    await store.refresh(["db-host", "addons-key", "db-host"]);
+    assert.deepEqual(client.calls, [[HOST, KEY]]);
+    assert.equal(store.get("db-host").reveal(), "db2.internal");
+    assert.equal(store.get("addons-key").reveal(), "rotated");
+  });
+
+  it("converts the new value by its data type", async (t) => {
+    const { store, state } = await setup(t);
+    state.values["/dev/billing/max-retries"] = { Value: "7", DataType: "integer" };
+    await store.refresh("max-retries");
+    assert.equal(store.get("max-retries").reveal(), 7);
+  });
+
+  it("keeps the current value on failure, and can be retried at once", async (t) => {
+    const { store, state } = await setup(t);
+    state.values[KEY] = { Value: "rotated" };
+    state.fail = true;
+    await assert.rejects(store.refresh("addons-key"), /network/);
+    assert.equal(store.get("addons-key").reveal(), "s3cr3t");
+    state.fail = false;
+    await store.refresh("addons-key");
+    assert.equal(store.get("addons-key").reveal(), "rotated");
+  });
+
+  it("rejects when a required parameter is gone, keeping its value", async (t) => {
+    const { store, state } = await setup(t);
+    delete state.values[KEY];
+    await assert.rejects(store.refresh("addons-key"), ParametersNotFoundError);
+    assert.equal(store.get("addons-key").reveal(), "s3cr3t");
+  });
+
+  it("tracks an optional parameter being removed and added back", async (t) => {
+    t.mock.method(performance, "now", () => 1);
+    const values = { "/dev/shared/beta": { Value: "on" } };
+    const store = newStore(createFakeClient(values));
+    await store.load({ env: "dev", parameters: { shared: { beta: "beta" } } });
+    delete values["/dev/shared/beta"];
+    await store.refresh("beta");
+    assert.equal(store.has("beta"), false);
+    assert.equal(store.get("beta").reveal(), undefined);
+    performance.now.mock.mockImplementation(() => 6_000);
+    values["/dev/shared/beta"] = { Value: "on" };
+    await store.refresh("beta");
+    assert.equal(store.get("beta").reveal(), "on");
+  });
+
+  it("rejects bad names before calling AWS", async (t) => {
+    const { store, client } = await setup(t);
+    await assert.rejects(store.refresh("nope"), UnknownParameterError);
+    await assert.rejects(store.refresh(["db-host", "nope"]), UnknownParameterError);
+    for (const names of [[], null, 5, [5]]) await assert.rejects(store.refresh(names), TypeError);
+    assert.equal(client.calls.length, 0);
+  });
+
+  it("rejects before load, and reuses the first load while it is running", async () => {
+    const client = createFakeClient(data);
+    const store = newStore(client);
+    await assert.rejects(store.refresh("db-host"), NotLoadedError);
+    const loading = load(store);
+    await Promise.all([
+      loading,
+      store.refresh("db-host"),
+      assert.rejects(store.refresh("nope"), UnknownParameterError),
+    ]);
+    assert.equal(client.calls.length, 1);
+  });
+
+  it("shares one request between concurrent calls", async (t) => {
+    const { store, client } = await setup(t);
+    await Promise.all(Array.from({ length: 50 }, () => store.refresh("addons-key")));
+    assert.equal(client.calls.length, 1);
+  });
+
+  it("skips AWS within 5 seconds of a successful refresh by name", async (t) => {
+    const { store, client, state } = await setup(t);
+    await store.refresh("addons-key");
+    state.values[KEY] = { Value: "rotated" };
+    state.clock.now += 4_999;
+    await store.refresh("addons-key");
+    assert.equal(client.calls.length, 1);
+    assert.equal(store.get("addons-key").reveal(), "s3cr3t");
+    state.clock.now += 1;
+    await store.refresh("addons-key");
+    assert.equal(store.get("addons-key").reveal(), "rotated");
+  });
+
+  it("fetches the whole list when only some of it was refreshed recently", async (t) => {
+    const { store, client } = await setup(t);
+    await store.refresh("addons-key");
+    await store.refresh(["db-host", "addons-key"]);
+    assert.deepEqual(client.calls[1], [HOST, KEY]);
+  });
+
+  it("never skips a full refresh, and a full refresh doesn't start the gap", async (t) => {
+    const { store, client } = await setup(t);
+    await store.refresh("addons-key");
+    await store.refresh();
+    await store.refresh("db-host");
+    assert.equal(client.calls.length, 3);
+  });
+
+  it("doesn't let an older full refresh overwrite a newer value", { timeout: 5_000 }, async (t) => {
+    const { store, state } = await setup(t);
+    const slow = gate();
+    state.values[HOST] = { Value: "db2.internal" };
+    state.gate = slow.promise;
+    const full = store.refresh();
+    state.gate = null;
+    state.values[KEY] = { Value: "rotated" };
+    await store.refresh("addons-key");
+    slow.open();
+    await full;
+    assert.equal(store.get("addons-key").reveal(), "rotated");
+    assert.equal(store.get("db-host").reveal(), "db2.internal");
+  });
+
+  it("ignores a refresh that finishes after clear()", async (t) => {
+    const { store, state } = await setup(t);
+    const slow = gate();
+    state.gate = slow.promise;
+    const refreshing = store.refresh("addons-key");
+    store.clear();
+    slow.open();
+    await refreshing;
+    assert.equal(store.isLoaded(), false);
+  });
+
+  it("keeps using overrides", async () => {
+    const client = createFakeClient(data);
+    const store = newStore(client);
+    await load(store, { overrides: { "addons-key": "local" } });
+    await store.refresh("addons-key");
+    assert.equal(store.get("addons-key").reveal(), "local");
+  });
+
+  it("logs names, never values", async (t) => {
+    const lines = [];
+    const log = (line) => lines.push(line);
+    const { store } = await setup(t, { logger: { info: log, debug: log } });
+    lines.length = 0;
+    await store.refresh("addons-key");
+    await store.refresh("addons-key");
+    assert.ok(lines.some((line) => /Refreshed 1 parameter\(s\): addons-key/.test(line)));
+    assert.ok(lines.some((line) => /Skipped refresh of addons-key/.test(line)));
+    assert.ok(!lines.join().includes("s3cr3t"));
+  });
+});
+
 describe("background refresh", () => {
   it("validates refreshInterval", async () => {
     for (const refreshInterval of [0, 999, 1.5, "1000"]) {
@@ -399,8 +596,8 @@ describe("local overrides", () => {
 
   it("reads env variables when enabled, with code overrides taking precedence", async () => {
     const saved = { ...process.env };
-    process.env.SSM_OVERRIDE_PORT = "1111";
-    process.env.SSM_OVERRIDE_HOST = "env-host";
+    process.env.CONFIG_OVERRIDE_PORT = "1111";
+    process.env.CONFIG_OVERRIDE_HOST = "env-host";
     process.env.MYAPP_PORT = "2222";
     try {
       let store = newStore(createFakeClient(overrideData));
@@ -432,7 +629,7 @@ describe("local overrides", () => {
     const store = newStore(createFakeClient({}));
     await assert.rejects(
       store.load({ env: "dev", parameters: { shared: { "db-host": "a", db_host: "b" } }, envOverrides: true }),
-      /"db-host" and "db_host" both use env variable SSM_OVERRIDE_DB_HOST/
+      /"db-host" and "db_host" both use env variable CONFIG_OVERRIDE_DB_HOST/
     );
   });
 

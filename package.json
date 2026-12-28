@@ -1,23 +1,24 @@
 {
-  "name": "@rahulbuilds/ssm-runtime-config",
-  "version": "1.0.0",
-  "description": "Load AWS SSM Parameter Store values once at startup, typed by data type and masked from logs.",
+  "name": "@rahulbuilds/aws-params-secrets-loader",
+  "version": "2.0.0",
+  "description": "Load AWS SSM Parameter Store values and Secrets Manager secrets once at startup, typed and masked from logs.",
   "keywords": [
     "aws",
     "ssm",
     "parameter-store",
+    "secrets-manager",
     "config",
     "secrets",
     "securestring",
     "runtime-config"
   ],
-  "homepage": "https://github.com/rahulgharat-me/ssm-runtime-config#readme",
+  "homepage": "https://github.com/rahulgharat-me/aws-params-secrets-loader#readme",
   "bugs": {
-    "url": "https://github.com/rahulgharat-me/ssm-runtime-config/issues"
+    "url": "https://github.com/rahulgharat-me/aws-params-secrets-loader/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/rahulgharat-me/ssm-runtime-config.git"
+    "url": "git+https://github.com/rahulgharat-me/aws-params-secrets-loader.git"
   },
   "license": "MIT",
   "author": "",
@@ -25,7 +26,7 @@
   "main": "./src/index.js",
   "types": "./index.d.ts",
   "bin": {
-    "ssm-runtime-config": "src/cli.js"
+    "aws-params-secrets-loader": "src/cli.js"
   },
   "exports": {
     ".": {
@@ -53,9 +54,16 @@
     "prepublishOnly": "npm run check"
   },
   "peerDependencies": {
-    "@aws-sdk/client-ssm": "^3.0.0"
+    "@aws-sdk/client-secrets-manager": "^3.521.0",
+    "@aws-sdk/client-ssm": "^3.521.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-secrets-manager": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1197.0",
     "@aws-sdk/client-ssm": "^3.1197.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^20.19.43",

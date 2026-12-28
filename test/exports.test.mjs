@@ -7,12 +7,14 @@ import {
   hasParameter,
   refreshParameters,
   stopParameterRefresh,
+  getRefreshStatus,
   createParameterStore,
   Secret,
-  SsmRuntimeConfigError,
+  AwsParamsSecretsLoaderError,
   InvalidMappingError,
   ParametersNotFoundError,
   InvalidValueError,
+  SecretsUnavailableError,
   LoadConflictError,
   NotLoadedError,
   UnknownParameterError,
@@ -24,12 +26,14 @@ const PUBLIC_API = {
   hasParameter,
   refreshParameters,
   stopParameterRefresh,
+  getRefreshStatus,
   createParameterStore,
   Secret,
-  SsmRuntimeConfigError,
+  AwsParamsSecretsLoaderError,
   InvalidMappingError,
   ParametersNotFoundError,
   InvalidValueError,
+  SecretsUnavailableError,
   LoadConflictError,
   NotLoadedError,
   UnknownParameterError,
@@ -44,17 +48,18 @@ describe("public API", () => {
     assert.deepEqual(Object.keys(esm.default).sort(), Object.keys(PUBLIC_API).sort());
   });
 
-  it("every error class extends SsmRuntimeConfigError and Error, with name and code", () => {
+  it("every error class extends AwsParamsSecretsLoaderError and Error, with name and code", () => {
     const errors = [
       new InvalidMappingError(["x"]),
       new ParametersNotFoundError(["/a"]),
       new InvalidValueError([{ name: "/a", dataType: "integer", reason: "r" }]),
+      new SecretsUnavailableError([{ name: "/a", reason: "r" }]),
       new LoadConflictError("m"),
       new NotLoadedError(),
       new UnknownParameterError("a"),
     ];
     for (const error of errors) {
-      assert.ok(error instanceof SsmRuntimeConfigError && error instanceof Error);
+      assert.ok(error instanceof AwsParamsSecretsLoaderError && error instanceof Error);
       assert.equal(error.name, error.constructor.name);
       assert.match(error.code, /^ERR_[A-Z_]+$/);
     }

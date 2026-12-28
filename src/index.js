@@ -1,35 +1,38 @@
 "use strict";
 
 /**
- * @rahulbuilds/ssm-runtime-config
+ * @rahulbuilds/aws-params-secrets-loader
  *
- * Load AWS SSM Parameter Store values once at startup, then read them anywhere by short name.
+ * Load AWS SSM Parameter Store values and Secrets Manager secrets once at startup, then read them anywhere by short name.
  *
  * Layout:
  *   index.js               public API (this file)
  *   store.js               load-once store with refresh; createParameterStore() makes independent ones
  *   snapshot.js            fetch + check + convert, shared by the store and the CLI
- *   mapping.js             short names -> full SSM names, with checks
- *   cli.js                 the `ssm-runtime-config check` command
- *   convert.js             strings -> JavaScript values by SSM data type
+ *   mapping.js             short names -> full SSM and secret names, with checks
+ *   cli.js                 the `aws-params-secrets-loader check` command
+ *   convert.js             strings -> JavaScript values by data type
  *   secret.js              wrapper that keeps values out of logs
  *   errors.js              error classes with stable codes
  *   logger.js              logger option handling
- *   constants.js           SSM limits and defaults
- *   aws/client.js          SSMClient creation and throttle logging
- *   aws/get-parameters.js  batched, concurrency-limited fetching
+ *   constants.js           AWS limits and defaults
+ *   aws/client.js          AWS client creation and throttle logging
+ *   aws/send.js            one request with a hard deadline
+ *   aws/get-parameters.js  batched, concurrency-limited fetching from SSM
+ *   aws/get-secrets.js     the same, from Secrets Manager
  *   utils/                 small generic helpers
  *
- * @module @rahulbuilds/ssm-runtime-config
+ * @module @rahulbuilds/aws-params-secrets-loader
  */
 
 const { createParameterStore } = require("./store");
 const { Secret } = require("./secret");
 const {
-  SsmRuntimeConfigError,
+  AwsParamsSecretsLoaderError,
   InvalidMappingError,
   ParametersNotFoundError,
   InvalidValueError,
+  SecretsUnavailableError,
   LoadConflictError,
   NotLoadedError,
   UnknownParameterError,
@@ -70,10 +73,19 @@ function hasParameter(shortName) {
 /**
  * Download the default store's parameters again, then replace them in one step.
  * See `store.refresh`.
+ * @param {string | string[]} [names] Short names to refresh. Default: every one.
  * @returns {Promise<void>}
  */
-function refreshParameters() {
-  return defaultStore.refresh();
+function refreshParameters(names) {
+  return defaultStore.refresh(names);
+}
+
+/**
+ * How the default store's loads and refreshes are doing. See `store.refreshStatus`.
+ * @returns {ReturnType<ReturnType<typeof createParameterStore>["refreshStatus"]>}
+ */
+function getRefreshStatus() {
+  return defaultStore.refreshStatus();
 }
 
 /** Stop the default store's background refreshes. See `store.stop`. */
@@ -87,12 +99,14 @@ module.exports = {
   hasParameter,
   refreshParameters,
   stopParameterRefresh,
+  getRefreshStatus,
   createParameterStore,
   Secret,
-  SsmRuntimeConfigError,
+  AwsParamsSecretsLoaderError,
   InvalidMappingError,
   ParametersNotFoundError,
   InvalidValueError,
+  SecretsUnavailableError,
   LoadConflictError,
   NotLoadedError,
   UnknownParameterError,

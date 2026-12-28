@@ -8,6 +8,7 @@
 const { LOG_PREFIX, SSM_BATCH_SIZE, DEFAULT_MAX_CONCURRENCY } = require("../constants");
 const { chunk, runWithLimit } = require("../utils/concurrency");
 const { loadSdk } = require("./client");
+const { sendWithDeadline } = require("./send");
 
 /**
  * Fetch parameters by full SSM name.
@@ -32,7 +33,8 @@ async function getParametersByName(
 
   const responses = await runWithLimit(
     batches.map(
-      (batch) => () => client.send(new GetParametersCommand({ Names: batch, WithDecryption: withDecryption }))
+      (batch) => () =>
+        sendWithDeadline(client, new GetParametersCommand({ Names: batch, WithDecryption: withDecryption }))
     ),
     maxConcurrency
   );

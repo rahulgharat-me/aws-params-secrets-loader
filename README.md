@@ -1,6 +1,6 @@
-# @rahulbuilds/ssm-runtime-config
+# @rahulbuilds/aws-params-secrets-loader
 
-Load your app's configuration and secrets from **AWS Systems Manager (SSM) Parameter Store** once at startup, then read any value, anywhere in your code, by a short name.
+Load your app's configuration and secrets from **AWS Systems Manager (SSM) Parameter Store** and **AWS Secrets Manager** once at startup, then read any value, anywhere in your code, by a short name.
 
 ```js
 await loadParameters({ env: "prod", parameters });      // once, at startup
@@ -8,13 +8,14 @@ const host = getParameter("db-host").reveal();          // anywhere, synchronous
 ```
 
 - **Fails fast at startup.** The whole mapping is checked before AWS is called. Every missing required parameter, invalid name or badly typed value is reported in one error, so a broken deploy stops immediately instead of failing later on a single request.
+- **One way to read everything.** SSM parameters and Secrets Manager secrets share one mapping and one `getParameter`, so moving a value between them never changes app code.
 - **Typed values.** Values come back as `boolean`, `number`, objects or strings, following each parameter's SSM data type. Parsed JSON is deep-frozen so no module can change shared config.
 - **Safe to log.** Every value is wrapped in a `Secret` that prints as `****` in logs, `JSON.stringify`, template strings and `console.log`. Only `.reveal()` returns the real value. Logs and error messages contain parameter names, never values.
 - **Efficient.** Requests are batched 10 names at a time (the SSM maximum), run with bounded concurrency, retried with adaptive back-off on throttling, and each SSM name is fetched once even if several short names point to it.
 - **Optional by default.** Parameters are optional unless you mark them `required: true`, and any parameter can have a default, so only the ones that really matter stop a startup.
 - **Local overrides and offline mode.** Replace values from code or env variables during development, converted by the same data type rules. Declare data types in the mapping to run with no AWS at all.
 - **Refresh without downtime.** Refresh on demand or on a timer: new values are downloaded first and swapped in at once, and the previous values stay if anything fails.
-- **Pre-deploy check.** `npx ssm-runtime-config check` verifies every parameter exists and is valid, so CI catches a missing parameter before the release does.
+- **Pre-deploy check.** `npx aws-params-secrets-loader check` verifies every parameter exists and is valid, so CI catches a missing parameter before the release does.
 - **No lock-in.** It uses the official AWS SDK v3 client, so every AWS credential method works, and you can pass your own client.
 
 ---
@@ -26,37 +27,39 @@ const host = getParameter("db-host").reveal();          // anywhere, synchronous
 3. [Quick start](#quick-start)
 4. [How parameter names are built](#how-parameter-names-are-built)
 5. [The parameters mapping](#the-parameters-mapping)
-6. [Reading values](#reading-values)
-7. [Data types and conversion](#data-types-and-conversion)
-8. [How loading works](#how-loading-works)
-9. [Refreshing values](#refreshing-values)
-10. [AWS credentials](#aws-credentials)
-11. [AWS region](#aws-region)
-12. [Options](#options)
-13. [API reference](#api-reference)
-14. [Examples](#examples)
-15. [Checking parameters before a deploy](#checking-parameters-before-a-deploy)
-16. [IAM permissions](#iam-permissions)
-17. [Logging](#logging)
-18. [Errors and troubleshooting](#errors-and-troubleshooting)
-19. [Limits and performance](#limits-and-performance)
-20. [Security notes](#security-notes)
-21. [Development](#development)
-22. [License](#license)
+6. [Secrets Manager](#secrets-manager)
+7. [Reading values](#reading-values)
+8. [Data types and conversion](#data-types-and-conversion)
+9. [How loading works](#how-loading-works)
+10. [Refreshing values](#refreshing-values)
+11. [AWS credentials](#aws-credentials)
+12. [AWS region](#aws-region)
+13. [Options](#options)
+14. [API reference](#api-reference)
+15. [Examples](#examples)
+16. [Checking parameters before a deploy](#checking-parameters-before-a-deploy)
+17. [IAM permissions](#iam-permissions)
+18. [Logging](#logging)
+19. [Errors and troubleshooting](#errors-and-troubleshooting)
+20. [Limits and performance](#limits-and-performance)
+21. [Security notes](#security-notes)
+22. [Development](#development)
+23. [License](#license)
 
 ---
 
 ## Requirements
 
 - **Node.js 20 or later.**
-- **`@aws-sdk/client-ssm` v3**, installed by your app. It is a peer dependency, so the package uses your app's copy instead of installing a second one.
+- **`@aws-sdk/client-ssm` 3.521.0 or later (v3)**, installed by your app. It is a peer dependency, so the package uses your app's copy instead of installing a second one.
+- **`@aws-sdk/client-secrets-manager` 3.521.0 or later (v3)**, only if your mapping has [secrets](#secrets-manager).
 - AWS credentials and a region that the SDK can find (see [AWS credentials](#aws-credentials)).
 - An IAM identity allowed to read the parameters (see [IAM permissions](#iam-permissions)).
 
 ## Install
 
 ```sh
-npm install @rahulbuilds/ssm-runtime-config @aws-sdk/client-ssm
+npm install @rahulbuilds/aws-params-secrets-loader @aws-sdk/client-ssm
 ```
 
 Works with CommonJS (`require`), ES modules (`import`) and TypeScript (types are included).
@@ -111,7 +114,7 @@ module.exports = {
 
 ```js
 // main.js
-const { loadParameters, getParameter } = require("@rahulbuilds/ssm-runtime-config");
+const { loadParameters, getParameter } = require("@rahulbuilds/aws-params-secrets-loader");
 const parameters = require("./parameters");
 
 async function main() {
@@ -131,7 +134,7 @@ main().catch((error) => {
 
 ```js
 // any other module, after startup
-const { getParameter } = require("@rahulbuilds/ssm-runtime-config");
+const { getParameter } = require("@rahulbuilds/aws-params-secrets-loader");
 
 function stripeClient() {
   return new Stripe(getParameter("stripe-key").reveal());
@@ -166,19 +169,20 @@ The same mapping works in every environment: switching `env` from `dev` to `prod
   shared: { shortName: "ssm-name", ... },  // optional
   app:    { shortName: "ssm-name", ... },  // optional
   custom: { shortName: "path/ssm-name", ... }, // optional
+  secrets: { shortName: "path/secret-name", ... }, // optional, see "Secrets Manager"
 }
 ```
 
 **Rules.** All are checked before any AWS call, and every problem is listed in one error:
 
 - At least one parameter in total.
-- Only the keys `appPrefix`, `shared`, `app` and `custom` are allowed, so a typo such as `shard:` is caught.
+- Only the keys `appPrefix`, `shared`, `app`, `custom` and `secrets` are allowed, so a typo such as `shard:` is caught.
 - `env` and `appPrefix` are single path segments: letters, digits, `_`, `.` and `-` only.
 - SSM names may use letters, digits, `_`, `.`, `-` and `/`. They must not contain `//` or end with `/`.
 - In `shared` and `app`, names must not start with `/`, because the path is added for you. In `custom`, a leading `/` is optional.
 - **Short names must be unique across all groups.** Two different short names may point to the same SSM name; it is fetched once.
 - A full name must be at most 1011 characters and at most 15 levels deep (SSM limits).
-- An entry is either the SSM name (a string) or an object `{ name, required, default, dataType }`; no other keys are allowed (see below).
+- An entry is either the SSM name (a string) or an object `{ name, required, default, dataType }`; no other keys are allowed (see below). Secrets have [their own rules](#secrets-manager).
 
 ### Required parameters and defaults
 
@@ -238,14 +242,14 @@ await loadParameters({
 });
 ```
 
-**From env variables**, with `envOverrides: true`. The variable name is `SSM_OVERRIDE_` plus the short name in upper case, with other characters as `_`:
+**From env variables**, with `envOverrides: true`. The variable name is `CONFIG_OVERRIDE_` plus the short name in upper case, with other characters as `_`:
 
 ```js
 await loadParameters({ env: "dev", parameters, envOverrides: true });
 ```
 
 ```sh
-SSM_OVERRIDE_MYSQL_HOST=localhost SSM_OVERRIDE_PORT=3307 node main.js
+CONFIG_OVERRIDE_MYSQL_HOST=localhost CONFIG_OVERRIDE_PORT=3307 node main.js
 ```
 
 Use your own prefix with a string: `envOverrides: "MYAPP_"` reads `MYAPP_MYSQL_HOST`. Overrides in code take precedence over env variables.
@@ -259,7 +263,7 @@ Other rules:
 - An override counts as a value, so it satisfies `required: true`.
 - An override for a short name that isn't in the mapping is rejected, so a typo can't go unnoticed.
 - Every load and refresh logs a **warning** naming the overridden parameters (never their values), so an override can't silently reach production:
-  `[ssm-runtime-config] Using local overrides instead of SSM for: mysql-host, port`
+  `[aws-params-secrets-loader] Using local overrides instead of SSM for: mysql-host, port`
 
 ### Offline mode
 
@@ -290,9 +294,54 @@ app: {
 - `refresh()` works offline too: it reads the overrides again.
 
 **Online, SSM's data type always wins.** If a parameter's `dataType` in the mapping differs from its type in SSM, the load logs a warning and the [check command](#checking-parameters-before-a-deploy) reports it as a problem, so offline and real runs can't silently convert values differently:
-`[ssm-runtime-config] dataType in the mapping differs from SSM, SSM's is used: port (mapping: integer, SSM: text)`
+`[aws-params-secrets-loader] dataType in the mapping differs from SSM, SSM's is used: port (mapping: integer, SSM: text)`
 
 **Tip:** keep the mapping in its own module, as in the quick start. Loading compares the mapping by identity (see [How loading works](#how-loading-works)), and one module gives you one object.
+
+## Secrets Manager
+
+Secrets from AWS Secrets Manager go in the `secrets` group and are read with the same `getParameter`. Install the SDK client for it once:
+
+```sh
+npm install @aws-sdk/client-secrets-manager
+```
+
+Add **one entry per secret**. `/<env>/` is added to the name for you:
+
+```js
+// parameters.js
+module.exports = {
+  secrets: {
+    "mysql-db": { name: "mysql/billing" }, // -> /<env>/mysql/billing
+    "stripe-key": { name: "stripe/key", dataType: "text" }, // plain text, not JSON
+  },
+};
+```
+
+If `/prod/mysql/billing` holds `{"host":"db.internal","username":"app","password":"s3cr3t"}`, you get that object, with its keys exactly as stored:
+
+```js
+const mysql = getParameter("mysql-db").reveal();
+
+mysql.host; // "db.internal"
+mysql.username; // "app"
+mysql.password; // "s3cr3t"
+```
+
+- **Names start with a slash.** To Secrets Manager, `/prod/mysql/billing` and `prod/mysql/billing` are two different secrets. Create yours with the leading slash.
+- **Every secret is required.** If one is missing, access is denied, or it can't be decrypted, loading fails with `SecretsUnavailableError`, which lists every such secret and the reason. `default` and `required: false` are not allowed.
+- **A secret is a JSON object** unless you set `dataType: "text"`. Anything else fails the load, so broken JSON is found at startup. Binary secrets are not supported.
+- **Keys inside a secret are not checked unless you ask.** A key that doesn't exist is `undefined`. Secrets that AWS creates for RDS use `username`, not `user`. To stop startup when a key is missing (or `null`), list the ones you need:
+
+  ```js
+  "mysql-db": { name: "mysql/billing", requiredKeys: ["host", "username", "password"] },
+  ```
+
+- **A short name can't be used in `secrets` and in another group.** Loading fails before AWS is called.
+- **Refreshing** `refreshParameters("mysql-db")` replaces the whole object in one step, so a user and password always match. If it fails, the previous secret stays. Call `getParameter` again to get the new object.
+- **Overrides** replace the whole secret, which is then not fetched: `overrides: { "mysql-db": { host: "localhost", ... } }`, or JSON in an env variable. In [offline mode](#offline-mode) every secret needs one.
+
+Secrets need their own [IAM permissions](#secrets-manager-permissions).
 
 ## Reading values
 
@@ -356,7 +405,7 @@ Use this when someone may change a parameter (for example rotate a password) whi
 ### On demand
 
 ```js
-const { refreshParameters } = require("@rahulbuilds/ssm-runtime-config");
+const { refreshParameters } = require("@rahulbuilds/aws-params-secrets-loader");
 
 await refreshParameters(); // or store.refresh()
 ```
@@ -369,6 +418,41 @@ A refresh **downloads every parameter first, then replaces all the values in one
 - Calls made while a refresh is running share it, so AWS is called once.
 - Calling it before `load` rejects with `NotLoadedError`. Calling it while the first load is still running waits for that load.
 
+### Specific parameters, for example after a 401
+
+Pass a short name, or several, to refresh only those. Use it when a call fails because a password or key was rotated: refresh that key, then retry **once**.
+
+```js
+const { getParameter, refreshParameters } = require("@rahulbuilds/aws-params-secrets-loader");
+
+const callApi = () =>
+  fetch("https://api.example.com/orders", {
+    headers: { Authorization: `Bearer ${getParameter("api-key").reveal()}` }, // read on every call
+  });
+
+async function getOrders() {
+  let response = await callApi();
+  if (response.status === 401) {
+    await refreshParameters("api-key"); // or store.refresh("api-key")
+    response = await callApi(); // one retry only
+  }
+  return response;
+}
+```
+
+Refresh values that belong together in one call, so they are replaced together:
+
+```js
+await refreshParameters(["mysql-user", "mysql-password"]);
+```
+
+It follows the same rules as a full refresh, plus:
+
+- A short name that isn't in the mapping rejects with `UnknownParameterError`, without calling AWS.
+- Concurrent calls for the same names share one request, so many 401s at once call AWS once.
+- Names refreshed this way less than **5 seconds** ago are not fetched again: the call succeeds and the values stay as they are. This stops a key that is really wrong from using up your account's SSM quota. A failed refresh can be retried right away, and a full refresh is never skipped.
+- If a full refresh is running at the same time, its older values never replace the newer ones.
+
 ### In the background (optional)
 
 Background refresh is **off by default**. Turn it on with `refreshInterval`, in milliseconds (at least `1000`):
@@ -378,12 +462,52 @@ await loadParameters({ env: "prod", parameters, refreshInterval: 5 * 60 * 1000 }
 ```
 
 - Each tick runs the same refresh as above. A failed tick logs a warning and keeps the previous values; the next tick tries again:
-  `[ssm-runtime-config] Background refresh failed, keeping the previous values: ...`
+  `[aws-params-secrets-loader] Background refresh failed, keeping the previous values: ...`
 - The timer never keeps the process alive on its own, so your app can still exit normally.
 - Only the first successful `load` starts the timer; `refreshInterval` on later `load` calls is ignored.
 - Stop it with `stopParameterRefresh()` (or `store.stop()`), for example during graceful shutdown. Values stay available.
 
 **Choosing an interval.** Each refresh costs `ceil(parameters / 10)` requests, and the SSM quota is shared by every app in the account and region. Every few minutes is plenty for most apps. Avoid very short intervals across many instances.
+
+### Reacting to a change with `onChange`
+
+A database pool created with the old password keeps using it. `onChange` tells you what changed, so you can rebuild it:
+
+```js
+let pool = null;
+
+await loadParameters({
+  env: "prod",
+  parameters,
+  refreshInterval: 5 * 60 * 1000,
+  onChange: async (changed) => {
+    // changed: short names, e.g. ["mysql-db"]
+    if (changed.includes("mysql-db")) {
+      const old = pool;
+      pool = createPool(); // reads the new password with getParameter()
+      await old?.end();
+    }
+  },
+});
+```
+
+- It is called after any refresh (background, full or by name) that changed at least one value, not for the first load.
+- `await refreshParameters("mysql-db")` waits for `onChange`, so the new pool is ready when you retry.
+- If it throws, the error is logged and the new values stay.
+- It can overlap with the next refresh if it is slow.
+
+### Health checks
+
+`getRefreshStatus()` (or `store.refreshStatus()`) shows whether refreshes are working:
+
+```js
+app.get("/health", (req, res) => {
+  const { consecutiveFailures } = getRefreshStatus();
+  res.status(consecutiveFailures >= 3 ? 503 : 200).json({ consecutiveFailures });
+});
+```
+
+It returns `lastSuccessAt` and `lastFailureAt` (`Date` or `null`), `consecutiveFailures`, and `lastError` (a message or `null`). It covers loads and full refreshes, not refreshes by name. Don't return `lastError` from a public endpoint: it can contain AWS account IDs.
 
 **Values you have already used don't change by themselves.** A refresh updates what `getParameter` returns. Anything built from an earlier value, such as a database pool created with the old password, keeps using it. Read the value again where it is used, or rebuild those objects after a refresh:
 
@@ -454,7 +578,7 @@ Pass `clientConfig` to `createParameterStore()`. It is handed straight to `new S
 **Access key ID and secret access key** (long-term IAM user keys):
 
 ```js
-const { createParameterStore } = require("@rahulbuilds/ssm-runtime-config");
+const { createParameterStore } = require("@rahulbuilds/aws-params-secrets-loader");
 
 const store = createParameterStore({
   clientConfig: {
@@ -563,7 +687,7 @@ For full control (a custom endpoint, a proxy, VPC endpoints, LocalStack, or a cl
 
 ```js
 const { SSMClient } = require("@aws-sdk/client-ssm");
-const { createParameterStore } = require("@rahulbuilds/ssm-runtime-config");
+const { createParameterStore } = require("@rahulbuilds/aws-params-secrets-loader");
 
 const client = new SSMClient({
   region: "us-east-1",
@@ -589,7 +713,11 @@ const store = createParameterStore({ client });
 
 **Never write access keys in source code or commit them.** Prefer roles, SSO and profiles. If you must use keys, keep them in environment variables or a secrets manager.
 
-> The default `loadParameters()` / `getParameter()` store always uses the default chain (method 1). To pass `clientConfig` or `client`, use `createParameterStore()`.
+The default store takes the same settings in `loadParameters()`:
+
+```js
+await loadParameters({ env: "prod", parameters, clientConfig: { region: "ap-south-1" } });
+```
 
 ## AWS region
 
@@ -612,9 +740,10 @@ Without one, `load()` fails with `Region is missing`. Parameters live in one reg
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `client` | `SSMClient` | created on first load | Your own SSM client. Cannot be combined with `clientConfig`. |
-| `clientConfig` | `SSMClientConfig` | `{}` | Options for the client the package creates: `region`, `credentials`, `endpoint`, `maxAttempts`, etc. The package sets `maxAttempts: 3` and `retryMode: "adaptive"` unless you override them. |
+| `secretsClient` | `SecretsManagerClient` | created when the mapping has secrets | Your own Secrets Manager client. If you pass `client` and use secrets, pass this too: settings are not copied from `client`. |
+| `clientConfig` | `SSMClientConfig` | `{}` | Options for the clients the package creates (SSM and Secrets Manager): `region`, `credentials`, `endpoint`, `maxAttempts`, etc. The package sets `maxAttempts: 3`, `retryMode: "adaptive"` and [timeouts](#timeouts) unless you override them. |
 | `logger` | object, `false` or `null` | `console` | Where progress is logged. Any object with `debug`, `info`, `warn` and/or `error` methods (missing ones are ignored). `false` or `null` turns logging off. |
-| `maxConcurrency` | positive integer | `10` | How many SSM requests (of up to 10 names each) run at once. |
+| `maxConcurrency` | positive integer | `10` | How many requests run at once, for each service (10 parameters or 20 secrets per request). |
 
 Creating a store never calls AWS; the client is created on the first `load`.
 
@@ -629,8 +758,9 @@ One store shared by the whole process, for the common "load at startup, read any
 | `loadParameters(options)` | `Promise<void>` | Fetch, check and convert every mapped parameter. See [How loading works](#how-loading-works) and the load options below. |
 | `getParameter(shortName)` | `Secret` | The value for a short name. A parameter that isn't set gives a `Secret` holding `undefined`. Throws if not loaded yet or not mapped. |
 | `hasParameter(shortName)` | `boolean` | Whether the short name has a value (from SSM or its default). Throws if not loaded yet. |
-| `refreshParameters()` | `Promise<void>` | Download again, then replace the values in one step. See [Refreshing values](#refreshing-values). |
+| `refreshParameters(names?)` | `Promise<void>` | Download again, then replace the values in one step. `names`: a short name or an array of them; all when omitted. See [Refreshing values](#refreshing-values). |
 | `stopParameterRefresh()` | `void` | Stop background refreshes. |
+| `getRefreshStatus()` | object | How loads and refreshes are doing. See [Health checks](#health-checks). |
 
 ### Load options
 
@@ -641,8 +771,10 @@ One store shared by the whole process, for the common "load at startup, read any
 | `env` | `string` | required | First segment of every SSM path, e.g. `"prod"`. |
 | `parameters` | mapping | required | See [The parameters mapping](#the-parameters-mapping). |
 | `refreshInterval` | integer (ms, at least 1000) | off | [Background refresh](#in-the-background-optional). |
+| `onChange` | `(changed: string[]) => void` or async | none | Called after a refresh with the names that [changed](#reacting-to-a-change-with-onchange). |
+| `client`, `clientConfig`, `secretsClient` | see [Options](#options) | none | AWS settings. Set them here or in `createParameterStore()`, not both. |
 | `overrides` | `{ shortName: value }` | none | [Local overrides](#local-overrides) in code. |
-| `envOverrides` | `true` or a prefix string | off | Read overrides from `SSM_OVERRIDE_<SHORT_NAME>` (or `<prefix><SHORT_NAME>`). |
+| `envOverrides` | `true` or a prefix string | off | Read overrides from `CONFIG_OVERRIDE_<SHORT_NAME>` (or `<prefix><SHORT_NAME>`). |
 | `offline` | `boolean` | `false` | [No AWS calls](#offline-mode): values from overrides and defaults only. |
 
 These are taken from the first successful load; later calls with the same `env` and mapping share its result.
@@ -654,11 +786,12 @@ Returns an independent store with its own client, values and load state:
 | Method | Returns | Description |
 |---|---|---|
 | `store.load(options)` | `Promise<void>` | Same as `loadParameters`, for this store. |
-| `store.refresh()` | `Promise<void>` | Same as `refreshParameters`. |
+| `store.refresh(names?)` | `Promise<void>` | Same as `refreshParameters`. |
 | `store.get(shortName)` | `Secret` | Same as `getParameter`. |
 | `store.has(shortName)` | `boolean` | Same as `hasParameter`. |
 | `store.keys()` | `string[]` | Every short name that has a value. |
 | `store.isLoaded()` | `boolean` | Whether loading has finished. Never throws. |
+| `store.refreshStatus()` | object | Same as `getRefreshStatus`. |
 | `store.stop()` | `void` | Same as `stopParameterRefresh`. Values stay available. |
 | `store.clear()` | `void` | Stop refreshes and forget everything, so `load` can run again with any `env` or mapping. Mainly for tests. |
 
@@ -675,7 +808,7 @@ Returns an independent store with its own client, values and load state:
 
 ### Errors
 
-`SsmRuntimeConfigError`, `InvalidMappingError`, `ParametersNotFoundError`, `InvalidValueError`, `LoadConflictError`, `NotLoadedError` and `UnknownParameterError`. See [Error classes](#error-classes).
+`AwsParamsSecretsLoaderError`, `InvalidMappingError`, `ParametersNotFoundError`, `InvalidValueError`, `SecretsUnavailableError`, `LoadConflictError`, `NotLoadedError` and `UnknownParameterError`. See [Error classes](#error-classes).
 
 ---
 
@@ -685,7 +818,7 @@ Returns an independent store with its own client, values and load state:
 
 ```js
 const express = require("express");
-const { loadParameters, getParameter } = require("@rahulbuilds/ssm-runtime-config");
+const { loadParameters, getParameter } = require("@rahulbuilds/aws-params-secrets-loader");
 const parameters = require("./parameters");
 
 async function start() {
@@ -707,7 +840,7 @@ start().catch((error) => {
 Call `loadParameters` inside the handler. The first call in a container fetches the values; later calls reuse the result instantly. If a cold start fails, the next call retries.
 
 ```js
-const { loadParameters, getParameter } = require("@rahulbuilds/ssm-runtime-config");
+const { loadParameters, getParameter } = require("@rahulbuilds/aws-params-secrets-loader");
 const parameters = require("./parameters");
 
 exports.handler = async (event) => {
@@ -725,7 +858,7 @@ Give the function's execution role the permissions in [IAM permissions](#iam-per
 ```js
 // db.js
 const mysql = require("mysql2/promise");
-const { getParameter } = require("@rahulbuilds/ssm-runtime-config");
+const { getParameter } = require("@rahulbuilds/aws-params-secrets-loader");
 
 let pool;
 
@@ -746,7 +879,7 @@ module.exports = { getPool };
 ### TypeScript
 
 ```ts
-import { loadParameters, getParameter, createParameterStore, type ParameterMapping } from "@rahulbuilds/ssm-runtime-config";
+import { loadParameters, getParameter, createParameterStore, type ParameterMapping } from "@rahulbuilds/aws-params-secrets-loader";
 
 const parameters: ParameterMapping = {
   appPrefix: "billing",
@@ -764,7 +897,7 @@ The type argument tells TypeScript what you expect; the real type comes from the
 ### ES modules
 
 ```js
-import { loadParameters, getParameter } from "@rahulbuilds/ssm-runtime-config";
+import { loadParameters, getParameter } from "@rahulbuilds/aws-params-secrets-loader";
 import parameters from "./parameters.js";
 
 await loadParameters({ env: process.env.APP_ENV, parameters });
@@ -775,7 +908,7 @@ await loadParameters({ env: process.env.APP_ENV, parameters });
 For example, one store per AWS account or region:
 
 ```js
-const { createParameterStore } = require("@rahulbuilds/ssm-runtime-config");
+const { createParameterStore } = require("@rahulbuilds/aws-params-secrets-loader");
 
 const local = createParameterStore();
 const central = createParameterStore({
@@ -820,7 +953,7 @@ const store = createParameterStore({
 Pass a fake client. It only needs a `send(command)` method that answers `GetParameters` requests:
 
 ```js
-const { createParameterStore } = require("@rahulbuilds/ssm-runtime-config");
+const { createParameterStore } = require("@rahulbuilds/aws-params-secrets-loader");
 
 const values = {
   "/test/shared/mysql-host": { Value: "localhost", DataType: "text" },
@@ -847,7 +980,7 @@ Call `store.clear()` between tests to load again.
 ### Rotating a password without restarting
 
 ```js
-const { loadParameters, refreshParameters, getParameter } = require("@rahulbuilds/ssm-runtime-config");
+const { loadParameters, refreshParameters, getParameter } = require("@rahulbuilds/aws-params-secrets-loader");
 
 await loadParameters({ env: "prod", parameters, refreshInterval: 10 * 60 * 1000 });
 
@@ -858,12 +991,12 @@ app.post("/admin/reload-config", async (req, res) => {
 });
 ```
 
-See [Refreshing values](#refreshing-values).
+To refresh only the rotated key when a call fails with 401, see [Specific parameters](#specific-parameters-for-example-after-a-401).
 
 ### Graceful shutdown
 
 ```js
-const { stopParameterRefresh } = require("@rahulbuilds/ssm-runtime-config");
+const { stopParameterRefresh } = require("@rahulbuilds/aws-params-secrets-loader");
 
 process.on("SIGTERM", () => {
   stopParameterRefresh();
@@ -879,7 +1012,7 @@ process.on("SIGTERM", () => {
   with:
     role-to-assume: arn:aws:iam::123456789012:role/ci-read-config
     aws-region: us-east-1
-- run: npx ssm-runtime-config check --env prod --mapping ./parameters.js
+- run: npx aws-params-secrets-loader check --env prod --mapping ./parameters.js
 ```
 
 See [Checking parameters before a deploy](#checking-parameters-before-a-deploy).
@@ -891,7 +1024,7 @@ See [Checking parameters before a deploy](#checking-parameters-before-a-deploy).
 The package includes a command that checks a mapping against SSM **without starting your app**: every required parameter must exist, every value must match its data type, and every `dataType` declared in the mapping must match SSM's. Run it in CI before deploying, so a missing parameter fails the pipeline instead of the new release.
 
 ```sh
-npx ssm-runtime-config check --env prod --mapping ./parameters.js
+npx aws-params-secrets-loader check --env prod --mapping ./parameters.js
 ```
 
 ```
@@ -933,13 +1066,13 @@ Credentials work exactly as for your app (see [AWS credentials](#aws-credentials
 ]
 ```
 
-`status` is one of `found`, `default` (missing, default used), `absent` (missing, not required), `missing` (missing and required) or `invalid` (value doesn't match its data type). An entry whose mapping `dataType` differs from SSM's also has `declaredDataType`, and counts as a problem.
+`status` is one of `found`, `default` (missing, default used), `absent` (missing, not required), `missing` (missing and required), `unavailable` (a secret that can't be read; `reason` says why) or `invalid` (value doesn't match its data type). An entry whose mapping `dataType` differs from SSM's also has `declaredDataType`, and counts as a problem. Secrets have `"source": "secrets-manager"`.
 
 Check every environment in one CI job:
 
 ```sh
 for env in dev staging prod; do
-  npx ssm-runtime-config check --env "$env" --mapping ./parameters.js || exit 1
+  npx aws-params-secrets-loader check --env "$env" --mapping ./parameters.js || exit 1
 done
 ```
 
@@ -979,7 +1112,32 @@ Policy for the `billing` app in `prod` (replace the region, account ID and key I
 - Add one `Resource` line per path in your `custom` group.
 - If SecureStrings use the AWS-managed key `alias/aws/ssm`, `kms:Decrypt` is usually already allowed for SSM, and you can leave out the second statement.
 - Scope each environment's role to its own environment (`/prod/...` only for prod), so a dev deploy can never read prod secrets.
-- Only `ssm:GetParameters` is used: no write, list or delete permissions are needed.
+- For SSM, only `ssm:GetParameters` is used: no write, list or delete permissions are needed.
+
+### Secrets Manager permissions
+
+Only needed if your mapping has [secrets](#secrets-manager). Add these statements:
+
+```json
+[
+  {
+    "Sid": "BatchReadSecrets",
+    "Effect": "Allow",
+    "Action": "secretsmanager:BatchGetSecretValue",
+    "Resource": "*"
+  },
+  {
+    "Sid": "ReadSecrets",
+    "Effect": "Allow",
+    "Action": "secretsmanager:GetSecretValue",
+    "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:/prod/mysql/billing-*"
+  }
+]
+```
+
+- `BatchGetSecretValue` on `*` gives no access by itself: each secret also needs `GetSecretValue`.
+- The ending `-*` is needed because AWS adds random characters to every secret's ARN.
+- Secrets encrypted with a customer-managed key also need `kms:Decrypt` on that key.
 
 ---
 
@@ -989,14 +1147,16 @@ By default, messages go to `console`. They contain names and counts, never value
 
 | Level | Message |
 |---|---|
-| `debug` | `[ssm-runtime-config] Fetching 12 parameter(s) in 2 request(s)` |
-| `info` | `[ssm-runtime-config] Loaded 12 parameter(s): mysql-host, mysql-password, ...` |
-| `info` | `[ssm-runtime-config] Loaded 12 parameter(s): ...; defaults used: timeout-seconds; not set: beta-banner` |
-| `info` | `[ssm-runtime-config] Refreshed 12 parameter(s): ...` |
-| `warn` | `[ssm-runtime-config] Throttled on GetParametersCommand, retrying: Rate exceeded` |
-| `warn` | `[ssm-runtime-config] Background refresh failed, keeping the previous values: ...` |
-| `warn` | `[ssm-runtime-config] Using local overrides instead of SSM for: ...` |
-| `warn` | `[ssm-runtime-config] dataType in the mapping differs from SSM, SSM's is used: ...` |
+| `debug` | `[aws-params-secrets-loader] Fetching 12 parameter(s) in 2 request(s)` |
+| `info` | `[aws-params-secrets-loader] Loaded 12 parameter(s): mysql-host, mysql-password, ...` |
+| `info` | `[aws-params-secrets-loader] Loaded 12 parameter(s): ...; defaults used: timeout-seconds; not set: beta-banner` |
+| `debug` | `[aws-params-secrets-loader] Skipped refresh of api-key: refreshed less than 5s ago` |
+| `info` | `[aws-params-secrets-loader] Refreshed 12 parameter(s): ...` |
+| `warn` | `[aws-params-secrets-loader] Throttled on GetParametersCommand, retrying: Rate exceeded` |
+| `warn` | `[aws-params-secrets-loader] Background refresh failed, keeping the previous values: ...` |
+| `error` | `[aws-params-secrets-loader] onChange failed: ...` (your own error message) |
+| `warn` | `[aws-params-secrets-loader] Using local overrides instead of SSM for: ...` |
+| `warn` | `[aws-params-secrets-loader] dataType in the mapping differs from SSM, SSM's is used: ...` |
 
 Change or silence them with the [`logger` option](#options).
 
@@ -1006,16 +1166,17 @@ All errors are thrown from `load` (or `loadParameters`) unless noted. Exit at st
 
 ### Error classes
 
-Every error this package throws extends `SsmRuntimeConfigError` (which extends `Error`) and has a stable `code`, so you can handle failures without parsing messages. All are exported. No error ever includes a parameter value.
+Every error this package throws extends `AwsParamsSecretsLoaderError` (which extends `Error`) and has a stable `code`, so you can handle failures without parsing messages. All are exported. No error ever includes a parameter value.
 
 | Class | `code` | Extra properties | Thrown when |
 |---|---|---|---|
 | `InvalidMappingError` | `ERR_INVALID_MAPPING` | `problems: string[]` | The mapping breaks a [rule](#the-parameters-mapping) |
 | `ParametersNotFoundError` | `ERR_PARAMETERS_NOT_FOUND` | `names: string[]` (full SSM names) | Mapped parameters don't exist in SSM |
 | `InvalidValueError` | `ERR_INVALID_VALUE` | `failures: { name, dataType, reason }[]` | Values don't match their data type |
+| `SecretsUnavailableError` | `ERR_SECRETS_UNAVAILABLE` | `failures: { name, reason }[]` | Secrets are missing, denied, or not text |
 | `LoadConflictError` | `ERR_LOAD_CONFLICT` | | `load` is called again with another `env` or mapping |
 | `NotLoadedError` | `ERR_NOT_LOADED` | | A value is read before loading finished |
-| `UnknownParameterError` | `ERR_UNKNOWN_PARAMETER` | `shortName: string` | A value is read by a short name that isn't mapped |
+| `UnknownParameterError` | `ERR_UNKNOWN_PARAMETER` | `shortName: string` | A value is read or refreshed by a short name that isn't mapped |
 
 A bad `env`, a mapping that isn't an object, or invalid options throw a standard `TypeError`. Errors from AWS (credentials, permissions, network) are passed through unchanged from the AWS SDK.
 
@@ -1024,8 +1185,8 @@ const {
   loadParameters,
   ParametersNotFoundError,
   InvalidValueError,
-  SsmRuntimeConfigError,
-} = require("@rahulbuilds/ssm-runtime-config");
+  AwsParamsSecretsLoaderError,
+} = require("@rahulbuilds/aws-params-secrets-loader");
 
 try {
   await loadParameters({ env: process.env.APP_ENV, parameters });
@@ -1034,7 +1195,7 @@ try {
     console.error(`Create these in SSM first: ${error.names.join(", ")}`);
   } else if (error instanceof InvalidValueError) {
     for (const { name, dataType, reason } of error.failures) console.error(`${name} (${dataType}): ${reason}`);
-  } else if (error instanceof SsmRuntimeConfigError) {
+  } else if (error instanceof AwsParamsSecretsLoaderError) {
     console.error(`Config error ${error.code}: ${error.message}`);
   } else {
     console.error(`AWS error ${error.name}: ${error.message}`); // credentials, permissions, network
@@ -1053,11 +1214,18 @@ try {
 | `override "..." is not a short name in the mapping` (`InvalidMappingError`) | An override uses a short name that isn't mapped | Fix the typo in `overrides` |
 | `... (override from code)` or `(override from env variable)` in an `InvalidValueError` | An override doesn't match the parameter's data type | Fix the override value |
 | `Parameter values don't match their data type:` followed by a list (`InvalidValueError`) | A value doesn't fit its SSM data type | Fix the value in SSM (see [Data types](#data-types-and-conversion)) |
+| `Secrets unavailable:` with `not found` | The secret doesn't exist under that exact name in this region and account | Check the leading slash, the env, the region and the account |
+| `Secrets unavailable:` with `AccessDeniedException` | The IAM identity can't read that secret | See [Secrets Manager permissions](#secrets-manager-permissions) |
+| `AccessDeniedException ... secretsmanager:BatchGetSecretValue` | The IAM identity can't make the batch request | See [Secrets Manager permissions](#secrets-manager-permissions) |
+| `not a JSON object (if it is plain text, set dataType: "text")` | A secret holds plain text or broken JSON | Set `dataType: "text"`, or fix the JSON |
+| `The mapping has secrets, which need the Secrets Manager SDK` | The SDK client isn't installed | `npm install @aws-sdk/client-secrets-manager` |
 | `Parameters already loaded for env "dev", not "prod"` (`LoadConflictError`) | `load` was called twice with different environments | Use one `env` per store, or `store.clear()` first |
 | `Parameters already loaded with a different mapping` (`LoadConflictError`) | `load` was called twice with different mapping objects | Import the mapping from one module so every caller passes the same object |
 | `Parameters not loaded yet: call loadParameters() at startup first.` (`NotLoadedError`, from `getParameter`) | A value was read before loading finished, or loading failed | `await` the load before starting the app |
 | `Unknown parameter "..."` (`UnknownParameterError`, from `getParameter`) | The short name isn't in the mapping | Fix the typo, or add it to the mapping |
 | `Could not load credentials from any providers` | The SDK found no credentials | See [AWS credentials](#aws-credentials); for SSO, run `aws sso login` |
+| `TimeoutError` | AWS did not answer in time: often a private subnet without a NAT gateway or VPC endpoint | Check the network path to SSM and Secrets Manager; see [Timeouts](#timeouts) |
+| `missing required key(s): ...` (`InvalidValueError`) | A secret lacks a key listed in `requiredKeys` | Add the key to the secret, or fix the name in the mapping |
 | `Region is missing` | No region configured | See [AWS region](#aws-region) |
 | `AccessDeniedException ... ssm:GetParameters` | The IAM identity can't read a path | See [IAM permissions](#iam-permissions) |
 | `AccessDeniedException ... kms:Decrypt` | It can't decrypt a SecureString | Allow `kms:Decrypt` on the parameter's KMS key |
@@ -1073,11 +1241,27 @@ aws configure list
 
 ## Limits and performance
 
-- **Requests:** `ceil(unique parameters / 10)`. For 30 parameters, 3 requests, sent in parallel.
+- **Requests:** `ceil(unique parameters / 10)`. For 30 parameters, 3 requests, sent in parallel. Secrets add `ceil(unique secrets / 20)`.
 - **Concurrency:** up to `maxConcurrency` requests at once (default 10), under the SSM `GetParameters` quota, which is shared by the whole account and region.
 - **Retries:** 3 attempts with adaptive back-off by default, so a failing startup stops within seconds instead of hanging.
+- **Timeouts:** see below.
 - **After loading,** reads are in-memory map lookups: no network, no async.
 - SSM limits enforced before calling AWS: names up to 1011 characters and 15 levels deep.
+
+### Timeouts
+
+The AWS SDK has no timeout by default, so a network that never answers would hang your app forever. This package sets:
+
+- **5 seconds** for each attempt to connect and to answer. With 3 attempts, a silent network fails in about 15 seconds.
+- **30 seconds** in total for each request, whatever client you use.
+
+Change the timeout per attempt with `requestHandler`; settings you leave out keep their defaults:
+
+```js
+clientConfig: { requestHandler: { requestTimeout: 2000 } }
+```
+
+If you pass your own `client`, set its timeouts yourself. Only the 30 second limit applies to it.
 
 ## Security notes
 
@@ -1105,16 +1289,18 @@ Source layout:
 | `src/index.js` | Public API and the process-wide default store |
 | `src/store.js` | `createParameterStore`: load once, serve values, refresh |
 | `src/snapshot.js` | Fetch, check and convert; shared by the store and the CLI |
-| `src/cli.js` | The `ssm-runtime-config check` command |
-| `src/mapping.js` | Checks the mapping and builds full SSM names |
+| `src/cli.js` | The `aws-params-secrets-loader check` command |
+| `src/mapping.js` | Checks the mapping and builds full SSM and secret names |
 | `src/overrides.js` | Collects local overrides from code and env variables |
-| `src/convert.js` | Converts values by SSM data type |
+| `src/convert.js` | Converts values by data type |
 | `src/secret.js` | The `Secret` wrapper |
 | `src/errors.js` | Error classes and codes |
 | `src/logger.js` | The `logger` option |
 | `src/constants.js` | SSM limits and defaults |
-| `src/aws/client.js` | Creates the `SSMClient` and logs throttling |
+| `src/aws/client.js` | Creates the AWS clients and logs throttling |
+| `src/aws/send.js` | Sends one request with the 30 second limit |
 | `src/aws/get-parameters.js` | Batched, concurrency-limited `GetParameters` calls |
+| `src/aws/get-secrets.js` | The same for `BatchGetSecretValue` |
 | `src/utils/` | Generic helpers (concurrency, objects) |
 | `index.d.ts` | TypeScript types |
 | `test/` | Unit tests, one file per module |

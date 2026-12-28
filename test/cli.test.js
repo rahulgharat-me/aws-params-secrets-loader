@@ -5,16 +5,17 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { run } = require("../src/cli");
-const { createFakeClient } = require("./helpers/fake-client");
+const { createFakeClient, createFakeSecretsClient } = require("./helpers/fake-client");
 
 const fixture = (name) => path.join(__dirname, "fixtures", name);
 
 /** Run the CLI with a fake client, capturing output. */
-async function cli(args, data) {
+async function cli(args, data, secrets = {}) {
   const out = [];
   const err = [];
   const code = await run(args, {
     client: createFakeClient(data),
+    secretsClient: createFakeSecretsClient(secrets),
     out: (line) => out.push(line),
     err: (line) => err.push(line),
   });
@@ -26,7 +27,7 @@ const goodData = {
   "/prod/billing/max-retries": { Value: "3", DataType: "integer" },
 };
 
-describe("ssm-runtime-config check", () => {
+describe("aws-params-secrets-loader check", () => {
   it("passes when every required parameter exists and is valid", async () => {
     const { code, out } = await cli(["check", "--env", "prod", "--mapping", fixture("parameters.cjs")], goodData);
     assert.equal(code, 0);
@@ -63,6 +64,25 @@ describe("ssm-runtime-config check", () => {
     const { code, out } = await cli(["check", "--env", "prod", "--mapping", fixture("typed.cjs")], data);
     assert.equal(code, 1);
     assert.match(out, /✖ max-retries .* text, but the mapping says dataType "integer"/);
+  });
+
+  it("checks secrets, failing on missing, denied or invalid ones, never showing values", async () => {
+    const args = ["check", "--env", "prod", "--mapping", fixture("secrets.cjs")];
+    const bad = await cli(args, goodData, {
+      "/prod/mysql/app": "hidden-value",
+      "/prod/stripe": { ErrorCode: "AccessDeniedException", Message: "not authorized" },
+    });
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /✖ mysql-db +\/prod\/mysql\/app +INVALID json: /);
+    assert.match(bad.out, /✖ stripe +\/prod\/stripe +SECRET UNAVAILABLE: AccessDeniedException: not authorized/);
+    assert.match(bad.out, /✖ gone +\/prod\/gone +SECRET UNAVAILABLE: not found/);
+    assert.match(bad.out, /3 problem\(s\)/);
+    assert.ok(!bad.out.includes("hidden-value"));
+
+    const good = await cli(args, goodData, { "/prod/mysql/app": "{}", "/prod/stripe": "x", "/prod/gone": "{}" });
+    assert.equal(good.code, 0);
+    assert.match(good.out, /✔ mysql-db .* secret, json/);
+    assert.match(good.out, /✔ stripe .* secret, text/);
   });
 
   it("prints JSON with --json", async () => {
@@ -104,7 +124,7 @@ describe("ssm-runtime-config check", () => {
     ]) {
       const { code, err } = await cli(args, {});
       assert.equal(code, 2, JSON.stringify(args));
-      assert.match(err, /Usage: ssm-runtime-config check/);
+      assert.match(err, /Usage: aws-params-secrets-loader check/);
     }
   });
 
@@ -118,6 +138,6 @@ describe("ssm-runtime-config check", () => {
     const output = execFileSync(process.execPath, [path.join(__dirname, "..", "src", "cli.js"), "--help"], {
       encoding: "utf8",
     });
-    assert.match(output, /Usage: ssm-runtime-config check/);
+    assert.match(output, /Usage: aws-params-secrets-loader check/);
   });
 });

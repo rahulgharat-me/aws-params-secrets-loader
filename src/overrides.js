@@ -13,7 +13,7 @@ const { isPlainObject } = require("./utils/object");
 
 /**
  * The environment variable name for a short name: prefix + upper case, other characters as "_".
- * "mysql-host" with the default prefix -> "SSM_OVERRIDE_MYSQL_HOST".
+ * "mysql-host" with the default prefix -> "CONFIG_OVERRIDE_MYSQL_HOST".
  * @param {string} shortName
  * @param {string} [prefix]
  */
@@ -37,7 +37,7 @@ function toParameterText(value) {
  * @typedef {object} OverrideOptions
  * @property {Record<string, unknown>} [overrides] Short name -> value. Take precedence over env variables.
  * @property {boolean | string} [envOverrides] Read `<prefix><SHORT_NAME>` env variables: `true` for the
- *   default prefix "SSM_OVERRIDE_", or a string for your own prefix. Off by default.
+ *   default prefix "CONFIG_OVERRIDE_", or a string for your own prefix. Off by default.
  * @property {NodeJS.ProcessEnv} [environment] Where env variables are read from. Default: process.env.
  */
 

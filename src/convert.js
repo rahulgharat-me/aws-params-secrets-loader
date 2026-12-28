@@ -2,7 +2,7 @@
 
 /**
  * Converts SSM values, which SSM always returns as strings, to JavaScript values by their
- * SSM data type. Rules follow the formats SSM accepts on save:
+ * SSM data type, and secrets by the data type in the mapping. SSM rules follow the formats SSM accepts on save:
  * https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-data-types.html
  *
  * Errors never include the value: it may be a decrypted SecureString.
@@ -10,7 +10,7 @@
  */
 
 const { InvalidValueError } = require("./errors");
-const { deepFreeze } = require("./utils/object");
+const { deepFreeze, isPlainObject } = require("./utils/object");
 
 const BOOLEANS = Object.freeze({
   true: true,
@@ -81,6 +81,28 @@ function convertValue(value, dataType) {
 }
 
 /**
+ * Convert a secret's text: "json" gives the frozen object as stored, "text" the text as it is.
+ * @param {string} text
+ * @param {"json" | "text"} dataType
+ * @param {string[]} [requiredKeys] Keys the object must have, with a value other than null.
+ * @returns {unknown}
+ * @throws {Error} With a reason that never includes the value.
+ */
+function convertSecret(text, dataType, requiredKeys = []) {
+  if (dataType === "text") return text;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Reported below. JSON.parse's own message quotes the input
+  }
+  if (!isPlainObject(parsed)) throw new Error('not a JSON object (if it is plain text, set dataType: "text")');
+  const missing = requiredKeys.filter((key) => !Object.hasOwn(parsed, key) || parsed[key] === null);
+  if (missing.length) throw new Error(`missing required key(s): ${missing.join(", ")}`);
+  return deepFreeze(parsed);
+}
+
+/**
  * Convert every parameter, collecting failures instead of throwing.
  * @param {Map<string, { Value: string, DataType?: string }>} parameters Full name -> SSM parameter.
  * @returns {{ values: Map<string, unknown>, failures: Array<{ name: string, dataType: string, reason: string }> }}
@@ -110,4 +132,4 @@ function convertAll(parameters) {
   return values;
 }
 
-module.exports = { convertValue, convertParameters, convertAll };
+module.exports = { convertValue, convertSecret, convertParameters, convertAll };

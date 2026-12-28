@@ -2,6 +2,33 @@
 
 All notable changes to this package are documented here. This project follows [Semantic Versioning](https://semver.org).
 
+## 2.0.0
+
+The package is now called `@rahulbuilds/aws-params-secrets-loader` (before: `@rahulbuilds/ssm-runtime-config`), because it also reads Secrets Manager. Functions such as `loadParameters` and `getParameter` keep their names. To move from the old package:
+
+- Import from `@rahulbuilds/aws-params-secrets-loader`.
+- Run `aws-params-secrets-loader check` instead of `ssm-runtime-config check`.
+- Catch `AwsParamsSecretsLoaderError` instead of `SsmRuntimeConfigError`. Error `code`s are unchanged.
+- Rename `SSM_OVERRIDE_*` env variables to `CONFIG_OVERRIDE_*`. The old ones are ignored.
+- Log lines start with `[aws-params-secrets-loader]`: update any log filter or alert.
+
+## 1.2.0
+
+- AWS Secrets Manager: a `secrets` group in the mapping, read with the same `getParameter`. `{ "mysql-db": { name: "mysql/app" } }` reads `/<env>/mysql/app` and returns its JSON object as stored; `dataType: "text"` for plain text. Secrets are always required.
+- `SecretsUnavailableError` lists every secret that is missing, denied or not text, with the reason.
+- `secretsClient` store option. `@aws-sdk/client-secrets-manager` is an optional peer dependency, needed only with `secrets`.
+- `requiredKeys` on a secret: fail the load when one of these keys is missing from its JSON.
+- `ssm-runtime-config check` also checks secrets.
+- Requests no longer hang when AWS doesn't answer: 5 seconds per attempt, 30 seconds in total. Before, one stuck refresh blocked all later ones.
+- `onChange(changed)` load option: called after a refresh with the short names whose value changed.
+- `loadParameters()` accepts `client`, `clientConfig` and `secretsClient`.
+- `getRefreshStatus()` and `store.refreshStatus()` for health checks.
+- The AWS SDK clients must be 3.521.0 or later.
+
+## 1.1.0
+
+- Refresh specific parameters: `refreshParameters("api-key")`, `refreshParameters(["mysql-user", "mysql-password"])` and `store.refresh(names)`, for example to pick up a rotated key after a 401. Concurrent calls share one request, and names refreshed this way less than 5 seconds ago are not fetched again.
+
 ## 1.0.0
 
 First release.

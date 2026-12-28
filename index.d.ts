@@ -56,6 +56,18 @@ export type ParameterEntry =
 /** Short name -> SSM name, or an entry with options. */
 export type ParameterGroup = Record<string, string | ParameterEntry>;
 
+/** A secret in AWS Secrets Manager. A plain string is the same as `{ name }`. Secrets are always required. */
+export interface SecretEntry {
+  /** Secret name, relative to /<env>/. */
+  name: string;
+  /** How to read the secret. "json" (the default): the JSON object as stored. "text": the text as it is. */
+  dataType?: "json" | "text";
+  /** Keys the JSON object must have (not null). If any is missing, the load fails. Default: no check. */
+  requiredKeys?: readonly string[];
+  /** Always true, so it can be left out. */
+  required?: true;
+}
+
 export interface ParameterMapping {
   /** This app's folder: app parameters live under /<env>/<appPrefix>/. Required when `app` is used. */
   appPrefix?: string;
@@ -65,6 +77,18 @@ export interface ParameterMapping {
   app?: ParameterGroup;
   /** Any path under /<env>/. */
   custom?: ParameterGroup;
+  /** Secrets Manager secrets, under /<env>/. Needs `@aws-sdk/client-secrets-manager`. */
+  secrets?: Record<string, string | SecretEntry>;
+}
+
+/** How full loads and refreshes are doing. Refreshes by name don't count. */
+export interface RefreshStatus {
+  lastSuccessAt: Date | null;
+  lastFailureAt: Date | null;
+  /** Failures since the last success; 0 when healthy. */
+  consecutiveFailures: number;
+  /** Message of the latest failure, or null when healthy. May contain AWS names and ARNs, never values. */
+  lastError: string | null;
 }
 
 export interface LoadOptions {
@@ -77,6 +101,15 @@ export interface LoadOptions {
    */
   refreshInterval?: number;
   /**
+   * Called after a refresh with the short names whose value changed, for example to rebuild a database pool.
+   * The refresh waits for it. Its errors are logged and don't fail the refresh. Not called for the first load.
+   */
+  onChange?: (changed: string[]) => unknown;
+  /** AWS settings, the same as in `createParameterStore()`. Set them here or there, not both. */
+  client?: StoreOptions["client"];
+  clientConfig?: StoreOptions["clientConfig"];
+  secretsClient?: StoreOptions["secretsClient"];
+  /**
    * Local values replacing what SSM holds, by short name. Each is converted and validated by the parameter's
    * data type in SSM, like an SSM value (`"5432"` for an integer parameter becomes `5432`); a parameter missing
    * from SSM is treated as text. Overridden parameters are fetched without decryption, only for their data type.
@@ -84,7 +117,7 @@ export interface LoadOptions {
    */
   overrides?: Record<string, string | number | boolean | object>;
   /**
-   * Read overrides from env variables: `true` for `SSM_OVERRIDE_<SHORT_NAME>` ("mysql-host" -> SSM_OVERRIDE_MYSQL_HOST),
+   * Read overrides from env variables: `true` for `CONFIG_OVERRIDE_<SHORT_NAME>` ("mysql-host" -> CONFIG_OVERRIDE_MYSQL_HOST),
    * or a string for your own prefix. Off by default.
    */
   envOverrides?: boolean | string;
@@ -106,11 +139,13 @@ export interface Logger {
 export interface StoreOptions {
   /** Your own SSMClient. Default: one created on first load (region and credentials from the default chain). */
   client?: SSMClient;
-  /** Config for the default client; cannot be combined with `client`. */
+  /** Your own SecretsManagerClient. Default: one created with `clientConfig` when the mapping has secrets. */
+  secretsClient?: { send(command: any): Promise<any> };
+  /** Config for the default clients (SSM and Secrets Manager); cannot be combined with `client`. */
   clientConfig?: SSMClientConfig;
   /** Default: console. Pass false to silence. Values are never logged, only names. */
   logger?: Logger | false | null;
-  /** Max concurrent GetParameters requests. Default: 10. */
+  /** Max concurrent requests to each AWS service. Default: 10. */
   maxConcurrency?: number;
 }
 
@@ -118,10 +153,13 @@ export interface ParameterStore {
   /** Fetch and convert every mapped parameter. Loads once; later calls with the same arguments share the result. */
   load(options: LoadOptions): Promise<void>;
   /**
-   * Download every parameter again, then replace the values in one step. Reads return the previous
+   * Download parameters again, then replace the values in one step. Reads return the previous
    * values until then; if it fails they stay in place and the promise rejects. Rejects if never loaded.
+   *
+   * Pass a short name, or several, to refresh only those, for example after a 401. Names refreshed this
+   * way less than 5 seconds ago are not fetched again. Rejects if a name isn't in the mapping.
    */
-  refresh(): Promise<void>;
+  refresh(names?: string | readonly string[]): Promise<void>;
   /**
    * A loaded value by short name. An optional parameter that isn't set returns a Secret holding `undefined`.
    * Throws if not loaded or not mapped.
@@ -133,6 +171,8 @@ export interface ParameterStore {
   keys(): string[];
   /** Whether loading has finished. Never throws. */
   isLoaded(): boolean;
+  /** How full loads and refreshes are doing, for health checks. Never throws. */
+  refreshStatus(): RefreshStatus;
   /** Stop background refreshes. Values stay available. */
   stop(): void;
   /** Stop refreshes and forget everything, so the store can be loaded again with any env or mapping. */
@@ -147,23 +187,26 @@ export declare function loadParameters(options: LoadOptions): Promise<void>;
 export declare function getParameter<T = unknown>(shortName: string): Secret<T>;
 export declare function hasParameter(shortName: string): boolean;
 /** Refresh the process-wide default store. See `ParameterStore.refresh`. */
-export declare function refreshParameters(): Promise<void>;
+export declare function refreshParameters(names?: string | readonly string[]): Promise<void>;
+/** How the process-wide default store's loads and refreshes are doing. See `ParameterStore.refreshStatus`. */
+export declare function getRefreshStatus(): RefreshStatus;
 /** Stop the process-wide default store's background refreshes. */
 export declare function stopParameterRefresh(): void;
 
 /** Base class of every error this package throws. Check `code` to tell failures apart. */
-export declare class SsmRuntimeConfigError extends Error {
+export declare class AwsParamsSecretsLoaderError extends Error {
   readonly code:
     | "ERR_INVALID_MAPPING"
     | "ERR_PARAMETERS_NOT_FOUND"
     | "ERR_INVALID_VALUE"
+    | "ERR_SECRETS_UNAVAILABLE"
     | "ERR_LOAD_CONFLICT"
     | "ERR_NOT_LOADED"
     | "ERR_UNKNOWN_PARAMETER";
 }
 
 /** The parameters mapping breaks a rule. Thrown by `load` before any AWS call. */
-export declare class InvalidMappingError extends SsmRuntimeConfigError {
+export declare class InvalidMappingError extends AwsParamsSecretsLoaderError {
   constructor(problems: string[]);
   readonly code: "ERR_INVALID_MAPPING";
   /** One entry per rule broken. */
@@ -171,7 +214,7 @@ export declare class InvalidMappingError extends SsmRuntimeConfigError {
 }
 
 /** One or more mapped parameters don't exist in SSM. Thrown by `load`. */
-export declare class ParametersNotFoundError extends SsmRuntimeConfigError {
+export declare class ParametersNotFoundError extends AwsParamsSecretsLoaderError {
   constructor(names: string[]);
   readonly code: "ERR_PARAMETERS_NOT_FOUND";
   /** Full SSM names that were not found. */
@@ -186,27 +229,41 @@ export interface ValueFailure {
   reason: string;
 }
 
-/** One or more values don't match their SSM data type. Thrown by `load`. */
-export declare class InvalidValueError extends SsmRuntimeConfigError {
+/** One secret that can't be read. */
+export interface SecretFailure {
+  /** Full secret name. */
+  name: string;
+  reason: string;
+}
+
+/** One or more secrets are missing, denied, or not text. Thrown by `load` and `refresh`. */
+export declare class SecretsUnavailableError extends AwsParamsSecretsLoaderError {
+  constructor(failures: SecretFailure[]);
+  readonly code: "ERR_SECRETS_UNAVAILABLE";
+  readonly failures: SecretFailure[];
+}
+
+/** One or more values don't match their data type. Thrown by `load`. */
+export declare class InvalidValueError extends AwsParamsSecretsLoaderError {
   constructor(failures: ValueFailure[]);
   readonly code: "ERR_INVALID_VALUE";
   readonly failures: ValueFailure[];
 }
 
 /** `load` was called again with a different env or mapping. */
-export declare class LoadConflictError extends SsmRuntimeConfigError {
+export declare class LoadConflictError extends AwsParamsSecretsLoaderError {
   constructor(message: string);
   readonly code: "ERR_LOAD_CONFLICT";
 }
 
 /** A value was read before loading finished. Thrown by `get`, `has` and `keys`. */
-export declare class NotLoadedError extends SsmRuntimeConfigError {
+export declare class NotLoadedError extends AwsParamsSecretsLoaderError {
   constructor();
   readonly code: "ERR_NOT_LOADED";
 }
 
-/** A value was read by a short name that isn't in the mapping. Thrown by `get`. */
-export declare class UnknownParameterError extends SsmRuntimeConfigError {
+/** A value was read by a short name that isn't in the mapping. Thrown by `get` and `refresh`. */
+export declare class UnknownParameterError extends AwsParamsSecretsLoaderError {
   constructor(shortName: string);
   readonly code: "ERR_UNKNOWN_PARAMETER";
   readonly shortName: string;

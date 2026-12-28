@@ -2,8 +2,8 @@
 "use strict";
 
 /**
- * Command line: `ssm-runtime-config check` verifies, before a deploy, that every parameter
- * in a mapping exists in SSM and has a valid value. It prints names, paths and data types,
+ * Command line: `aws-params-secrets-loader check` verifies, before a deploy, that every parameter
+ * and secret in a mapping exists and has a valid value. It prints names, paths and data types,
  * never values.
  * @module cli
  */
@@ -13,12 +13,12 @@ const path = require("node:path");
 const { parseArgs } = require("node:util");
 const { pathToFileURL } = require("node:url");
 const { inspectParameters } = require("./snapshot");
-const { createClient } = require("./aws/client");
+const { createClient, createSecretsClient } = require("./aws/client");
 const { SILENT_LOGGER } = require("./logger");
 
-const USAGE = `Usage: ssm-runtime-config check --env <env> --mapping <file> [options]
+const USAGE = `Usage: aws-params-secrets-loader check --env <env> --mapping <file> [options]
 
-Checks that every parameter in the mapping exists in SSM and has a valid value.
+Checks that every parameter and secret in the mapping exists and has a valid value.
 Prints names and data types only, never values.
 
 Options:
@@ -32,7 +32,7 @@ Options:
   -h, --help           Show this help
 
 Exit codes: 0 all good, 1 problems found or AWS error, 2 wrong usage.
-Parameters are optional unless the mapping marks them "required: true".`;
+Parameters are optional unless the mapping marks them "required: true". Secrets are always required.`;
 
 const OPTIONS = {
   env: { type: "string" },
@@ -44,14 +44,14 @@ const OPTIONS = {
   help: { type: "boolean", short: "h", default: false },
 };
 
-const SYMBOL = { found: "✔", override: "✔", default: "•", absent: "•", missing: "✖", invalid: "✖" };
+const SYMBOL = { found: "✔", override: "✔", default: "•", absent: "•", missing: "✖", unavailable: "✖", invalid: "✖" };
 
 /** @param {import("./snapshot").ReportEntry} entry */
 function describe(entry) {
   if (entry.declaredDataType) return `${entry.dataType}, but the mapping says dataType "${entry.declaredDataType}"`;
   switch (entry.status) {
     case "found":
-      return entry.dataType;
+      return entry.source ? `secret, ${entry.dataType}` : entry.dataType;
     case "default":
       return "not in SSM, default used";
     case "override":
@@ -60,6 +60,8 @@ function describe(entry) {
       return "not in SSM, not set";
     case "missing":
       return "NOT FOUND";
+    case "unavailable":
+      return `SECRET UNAVAILABLE: ${entry.reason}`;
     case "invalid":
       return `INVALID ${entry.dataType}: ${entry.reason}`;
   }
@@ -87,7 +89,7 @@ function formatTable(report, strict) {
 /** Whether a report entry fails the check. A declared dataType that SSM disagrees with always does. */
 function isProblem(entry, strict) {
   if (entry.declaredDataType) return true;
-  return ["missing", "invalid", ...(strict ? ["absent"] : [])].includes(entry.status);
+  return ["missing", "unavailable", "invalid", ...(strict ? ["absent"] : [])].includes(entry.status);
 }
 
 function summarize(report, strict) {
@@ -105,11 +107,12 @@ function summarize(report, strict) {
  * @param {string[]} argv Arguments after the executable and script name.
  * @param {object} [io] Overrides, for tests.
  * @param {{ send: Function }} [io.client]
+ * @param {{ send: Function }} [io.secretsClient]
  * @param {(line: string) => void} [io.out]
  * @param {(line: string) => void} [io.err]
  * @returns {Promise<number>} Exit code.
  */
-async function run(argv, { client, out = console.log, err = console.error } = {}) {
+async function run(argv, { client, secretsClient, out = console.log, err = console.error } = {}) {
   let args;
   try {
     const { values, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
@@ -130,10 +133,12 @@ async function run(argv, { client, out = console.log, err = console.error } = {}
   try {
     if (args.profile) process.env.AWS_PROFILE = args.profile;
     const mapping = await loadMapping(args.mapping);
+    const clientConfig = args.region ? { region: args.region } : {};
     const { report } = await inspectParameters({
       env: args.env,
       mapping,
-      client: client ?? createClient(args.region ? { region: args.region } : {}),
+      client: client ?? createClient(clientConfig),
+      getSecretsClient: () => secretsClient ?? createSecretsClient(clientConfig),
       logger: SILENT_LOGGER,
     });
 
