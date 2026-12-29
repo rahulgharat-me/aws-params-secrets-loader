@@ -66,6 +66,12 @@ export async function usage(): Promise<number> {
   return port.reveal();
 }
 
+export const hyphenated: ParameterMapping = {
+  "app-prefix": "billing",
+  app: { port: { name: "port", "data-type": "integer" } },
+  secrets: { "mysql-db": { name: "mysql/app", "required-keys": ["host"], "data-type": "json" } },
+};
+
 // @ts-expect-error a default can't be combined with required: true
 export const invalid: ParameterMapping = { shared: { a: { name: "a", default: 1, required: true } } };
 

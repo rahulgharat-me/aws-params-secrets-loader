@@ -42,6 +42,12 @@ const GROUPS = Object.freeze(["shared", "app", "custom", "secrets"]);
 const MAPPING_KEYS = Object.freeze(["appPrefix", ...GROUPS]);
 const SECRET_ENTRY_KEYS = Object.freeze(["name", "required", "dataType", "requiredKeys"]);
 const ENTRY_KEYS = Object.freeze(["name", "required", "default", "dataType"]);
+/** Second spelling of some options, so a JSON mapping can use one style and be shared with the Python package. */
+const ALIASES = new Map([
+  ["app-prefix", "appPrefix"],
+  ["data-type", "dataType"],
+  ["required-keys", "requiredKeys"],
+]);
 
 /**
  * @typedef {{ name: string, required?: boolean, default?: unknown, dataType?: string }} ParameterEntry
@@ -66,6 +72,19 @@ const nameKind = (group) => (group === "secrets" ? "secret name" : "SSM name");
 /** @param {string} name */
 const stripLeadingSlashes = (name) => name.replace(/^\/+/, "");
 
+/**
+ * Rename "app-prefix", "data-type" and "required-keys" to the names used in this file.
+ * @param {Record<string, unknown>} options
+ * @returns {{ options: Record<string, any>, problems: string[] }} One problem per option given in both spellings.
+ */
+function resolveAliases(options) {
+  const problems = [...ALIASES]
+    .filter(([alias, key]) => Object.hasOwn(options, alias) && Object.hasOwn(options, key))
+    .map(([alias, key]) => `has both "${key}" and "${alias}": use one`);
+  const renamed = Object.entries(options).map(([key, value]) => [ALIASES.get(key) ?? key, value]);
+  return { options: Object.fromEntries(renamed), problems };
+}
+
 /** @param {unknown} value */
 function isSegment(value) {
   return typeof value === "string" && SEGMENT_PATTERN.test(value);
@@ -75,13 +94,13 @@ function isSegment(value) {
  * Bring an entry to one form.
  * @returns {{ name: unknown, required: boolean, hasDefault: boolean, defaultValue?: unknown, dataType?: string, problems: string[] }}
  */
-function normalizeEntry(entry) {
-  if (!isPlainObject(entry)) {
+function normalizeEntry(rawEntry) {
+  if (!isPlainObject(rawEntry)) {
     // A string is the SSM name; anything else is reported by checkName
-    return { name: entry, required: false, hasDefault: false, problems: [] };
+    return { name: rawEntry, required: false, hasDefault: false, problems: [] };
   }
 
-  const problems = [];
+  const { options: entry, problems } = resolveAliases(rawEntry);
   for (const key of Object.keys(entry)) {
     if (key === "optional") {
       problems.push(
@@ -116,11 +135,11 @@ function normalizeEntry(entry) {
 }
 
 /** Bring a secret's entry to the same form as {@link normalizeEntry}: always required, "json" unless given. */
-function normalizeSecretEntry(entry) {
-  const normalized = { name: entry, required: true, hasDefault: false, dataType: "json", problems: [] };
-  if (!isPlainObject(entry)) return normalized;
+function normalizeSecretEntry(rawEntry) {
+  const normalized = { name: rawEntry, required: true, hasDefault: false, dataType: "json", problems: [] };
+  if (!isPlainObject(rawEntry)) return normalized;
 
-  const { problems } = normalized;
+  const { options: entry, problems } = resolveAliases(rawEntry);
   for (const key of Object.keys(entry)) {
     if (key === "default" || (key === "required" && entry.required !== true)) {
       problems.push(`can't have "${key}: ${JSON.stringify(entry[key])}": secrets are always required`);
@@ -141,7 +160,7 @@ function normalizeSecretEntry(entry) {
     }
     if (entry.dataType === "text") problems.push(`can have "requiredKeys" only when the secret is JSON`);
   }
-  return { ...normalized, name: entry.name, dataType: entry.dataType ?? "json", requiredKeys };
+  return { ...normalized, name: entry.name, dataType: entry.dataType ?? "json", requiredKeys, problems };
 }
 
 /** @returns {string | null} What's wrong with one SSM or secret name, or null. */
@@ -233,17 +252,18 @@ function checkGroups(groups) {
  * @throws {TypeError} If `env` or `mapping` has the wrong form.
  * @throws {InvalidMappingError} Listing every rule the mapping breaks.
  */
-function resolveNames({ env, mapping }) {
+function resolveNames({ env, mapping: rawMapping }) {
   if (!isSegment(env)) {
     throw new TypeError(`Invalid env ${JSON.stringify(env)} (allowed: letters, digits, _ . -)`);
   }
-  if (!isPlainObject(mapping)) {
+  if (!isPlainObject(rawMapping)) {
     throw new TypeError("Provide parameters: { appPrefix, shared, app, custom, secrets }.");
   }
 
+  const { options: mapping, problems: aliasProblems } = resolveAliases(rawMapping);
   const groups = Object.fromEntries(GROUPS.map((group) => [group, mapping[group] ?? {}]));
   const checked = checkGroups(groups);
-  const problems = [...checkShape(mapping, groups), ...checked.problems];
+  const problems = [...aliasProblems, ...checkShape(mapping, groups), ...checked.problems];
   if (problems.length) throw new InvalidMappingError(problems);
 
   const basePath = {

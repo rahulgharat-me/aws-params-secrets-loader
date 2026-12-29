@@ -43,6 +43,38 @@ describe("resolveNames", () => {
     );
   });
 
+  it("accepts app-prefix, data-type and required-keys", () => {
+    const mapping = {
+      "app-prefix": "web",
+      app: { port: { name: "port", "data-type": "integer" } },
+      secrets: { db: { name: "db", "required-keys": ["host"] }, key: { name: "key", "data-type": "text" } },
+    };
+    const before = structuredClone(mapping);
+    const names = resolveNames({ env: "dev", mapping });
+    assert.equal(names.get("port").name, "/dev/web/port");
+    assert.equal(names.get("port").dataType, "integer");
+    assert.deepEqual(names.get("db").requiredKeys, ["host"]);
+    assert.equal(names.get("key").dataType, "text");
+    assert.deepEqual(mapping, before); // The app's own object isn't changed
+  });
+
+  it("rejects both spellings of one option", () => {
+    const x = { name: "x", dataType: "json", "data-type": "text" };
+    const s = { name: "s", requiredKeys: ["a"], "required-keys": ["b"] };
+    const mapping = { appPrefix: "a", "app-prefix": "b", app: { x }, secrets: { s } };
+    assert.throws(
+      () => resolveNames({ env: "dev", mapping }),
+      (error) => {
+        assert.deepEqual(error.problems, [
+          'has both "appPrefix" and "app-prefix": use one',
+          'app: "x" has both "dataType" and "data-type": use one',
+          'secrets: "s" has both "requiredKeys" and "required-keys": use one',
+        ]);
+        return true;
+      }
+    );
+  });
+
   it("rejects a bad env or mapping type", () => {
     for (const env of ["", "a/b", "has space", undefined, 1]) {
       assert.throws(() => resolveNames({ env, mapping: { shared: { a: "a" } } }), TypeError);

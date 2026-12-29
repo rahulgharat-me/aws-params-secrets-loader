@@ -2,6 +2,10 @@
 
 All notable changes to this package are documented here. This project follows [Semantic Versioning](https://semver.org).
 
+## 1.1.0
+
+- The mapping also accepts `app-prefix`, `data-type` and `required-keys`, the same as `appPrefix`, `dataType` and `requiredKeys`. The [Python package](https://github.com/rahulgharat-me/aws-params-secrets-loader-python) accepts them too, so Node.js and Python apps can share one `parameters.json`.
+
 ## 1.0.1
 
 - A `refreshInterval` longer than a Node timer allows (about 24.8 days) is rejected. Before, it refreshed every millisecond.

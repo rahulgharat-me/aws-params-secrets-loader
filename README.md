@@ -184,6 +184,27 @@ The same mapping works in every environment: switching `env` from `dev` to `prod
 - A full name must be at most 1011 characters and at most 15 levels deep (SSM limits).
 - An entry is either the SSM name (a string) or an object `{ name, required, default, dataType }`; no other keys are allowed (see below). Secrets have [their own rules](#secrets-manager).
 
+### One JSON file for Node.js and Python
+
+The mapping can be a JSON file, shared with apps that use the [Python package](https://github.com/rahulgharat-me/aws-params-secrets-loader-python):
+
+```json
+{
+  "app-prefix": "billing",
+  "shared": { "mysql-host": { "name": "mysql-host", "required": true } },
+  "app": { "port": { "name": "port", "data-type": "integer" } },
+  "secrets": { "mysql-db": { "name": "mysql/billing", "required-keys": ["username", "password"] } }
+}
+```
+
+```js
+const parameters = require("./parameters.json");
+```
+
+- `app-prefix`, `data-type` and `required-keys` are the same as `appPrefix`, `dataType` and `requiredKeys`. Both spellings work in any mapping, but giving one option in both is an error.
+- The check command reads it too: `--mapping ./parameters.json`.
+- JSON can't hold comments, and an unknown key such as `"_comment"` is rejected.
+
 ### Required parameters and defaults
 
 **Every parameter is optional by default.** A parameter that is missing in SSM simply has no value. Mark the ones your app can't run without as `required: true`: if any of them is missing, loading fails.

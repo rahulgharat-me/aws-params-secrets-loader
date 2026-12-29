@@ -36,6 +36,8 @@ interface ParameterEntryBase {
    * when the parameter isn't in SSM. Online, SSM's data type wins, and a different one here logs a warning.
    */
   dataType?: SsmDataType;
+  /** Same as `dataType`. */
+  "data-type"?: SsmDataType;
 }
 
 /**
@@ -62,8 +64,12 @@ export interface SecretEntry {
   name: string;
   /** How to read the secret. "json" (the default): the JSON object as stored. "text": the text as it is. */
   dataType?: "json" | "text";
+  /** Same as `dataType`. */
+  "data-type"?: "json" | "text";
   /** Keys the JSON object must have (not null). If any is missing, the load fails. Default: no check. */
   requiredKeys?: readonly string[];
+  /** Same as `requiredKeys`. */
+  "required-keys"?: readonly string[];
   /** Always true, so it can be left out. */
   required?: true;
 }
@@ -71,6 +77,8 @@ export interface SecretEntry {
 export interface ParameterMapping {
   /** This app's folder: app parameters live under /<env>/<appPrefix>/. Required when `app` is used. */
   appPrefix?: string;
+  /** Same as `appPrefix`. */
+  "app-prefix"?: string;
   /** Under /<env>/shared/ (used by several apps). */
   shared?: ParameterGroup;
   /** Under /<env>/<appPrefix>/ (this app only). */
